@@ -33,14 +33,18 @@ MAP_WIDTH = 1200
 MAP_HEIGHT = 660
 PORTABLE_MAP_WIDTH = 1200
 PORTABLE_MAP_HEIGHT = 660
-MAP_RENDER_VERSION = 2
+MAP_RENDER_VERSION = 3
 BASEMAPS = {
     "OpenStreetMap (raster)": "OpenStreetMap",
     "Sem mapa-base (mais leve)": None,
 }
 MAP_PROPERTIES = [
+    "vl_codigo",
     "vl_br",
+    "sg_uf_concessoes",
+    "id_concessao",
     "nm_fantasia",
+    "nm_empresa",
     "ds_trecho",
     "fase_rotulo",
     "status",
@@ -74,6 +78,115 @@ def valid_map_rows(gdf_data: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
     """Remove geometrias ausentes ou vazias antes de enviar dados ao Leaflet."""
     geometry = gdf_data["geometry_mapa"]
     return gdf_data.loc[~geometry.isna() & ~geometry.is_empty]
+
+
+def add_overlap_selector(m: folium.Map, layer, fields: list[str], aliases: dict[str, str]) -> None:
+    """Exibe todas as feições próximas ao mesmo ponto de clique no Leaflet."""
+    fields_json = json.dumps(fields)
+    aliases_json = json.dumps(aliases, ensure_ascii=False)
+    script = """
+    (function () {
+        const fields = __FIELDS__;
+        const aliases = __ALIASES__;
+        const clickTolerance = 10;
+
+        // Este script é inserido pelo Folium antes da criação das variáveis do
+        // mapa e da camada. Esperar o iframe concluir o carregamento evita que
+        // uma referência prematura interrompa todo o JavaScript do mapa.
+        window.addEventListener("load", function () {
+        const map = window["__MAP_NAME__"];
+        const concessionLayer = window["__LAYER_NAME__"];
+        if (!map || !concessionLayer) {
+            console.error("Não foi possível inicializar o seletor de feições.");
+            return;
+        }
+
+        function escapeHtml(value) {
+            return String(value ?? "Sem informação")
+                .replace(/&/g, "&amp;")
+                .replace(/</g, "&lt;")
+                .replace(/>/g, "&gt;")
+                .replace(/\"/g, "&quot;")
+                .replace(/'/g, "&#039;");
+        }
+
+        function squaredDistanceToSegment(point, start, end) {
+            const dx = end.x - start.x;
+            const dy = end.y - start.y;
+            if (dx === 0 && dy === 0) {
+                return (point.x - start.x) ** 2 + (point.y - start.y) ** 2;
+            }
+            const factor = Math.max(0, Math.min(1,
+                ((point.x - start.x) * dx + (point.y - start.y) * dy) / (dx * dx + dy * dy)
+            ));
+            const x = start.x + factor * dx;
+            const y = start.y + factor * dy;
+            return (point.x - x) ** 2 + (point.y - y) ** 2;
+        }
+
+        function closestDistance(point, latLngs) {
+            if (!latLngs || latLngs.length < 2) return Infinity;
+            if (Array.isArray(latLngs[0])) {
+                return Math.min(...latLngs.map(part => closestDistance(point, part)));
+            }
+            let minimum = Infinity;
+            for (let index = 1; index < latLngs.length; index += 1) {
+                const start = map.latLngToContainerPoint(latLngs[index - 1]);
+                const end = map.latLngToContainerPoint(latLngs[index]);
+                minimum = Math.min(minimum, squaredDistanceToSegment(point, start, end));
+            }
+            return minimum;
+        }
+
+        function details(properties) {
+            return fields.map(field => `
+                <tr><th>${escapeHtml(aliases[field] || field)}</th>
+                <td>${escapeHtml(properties[field])}</td></tr>`).join("");
+        }
+
+        function showFeatures(event) {
+            const point = map.latLngToContainerPoint(event.latlng);
+            const hits = [];
+            concessionLayer.eachLayer(layer => {
+                const distance = Math.sqrt(closestDistance(point, layer.getLatLngs()));
+                if (distance <= clickTolerance && layer.feature) {
+                    hits.push({ distance, properties: layer.feature.properties });
+                }
+            });
+            if (!hits.length) return;
+
+            hits.sort((first, second) => first.distance - second.distance);
+            const cards = hits.map((hit, index) => `
+                <section class="overlap-card">
+                    <h4>Feição ${index + 1}</h4>
+                    <table>${details(hit.properties)}</table>
+                </section>`).join("");
+            const title = hits.length === 1 ? "Feição selecionada" : `${hits.length} feições neste ponto`;
+            L.popup({ maxWidth: 560, minWidth: 340, className: "overlap-popup" })
+                .setLatLng(event.latlng)
+                .setContent(`<style>
+                    .overlap-popup .leaflet-popup-content { max-height: 360px; overflow-y: auto; }
+                    .overlap-card { border-top: 1px solid #d1d5db; padding: 8px 0; }
+                    .overlap-card:first-of-type { border-top: 0; padding-top: 0; }
+                    .overlap-card h4 { margin: 0 0 6px; font-size: 14px; }
+                    .overlap-card table { border-collapse: collapse; font-size: 12px; width: 100%; }
+                    .overlap-card th { text-align: left; padding: 2px 8px 2px 0; vertical-align: top; white-space: nowrap; }
+                    .overlap-card td { padding: 2px 0; }
+                </style><strong>${title}</strong>${cards}`)
+                .openOn(map);
+        }
+
+        map.on("click", showFeatures);
+        });
+    })();
+    """
+    script = (
+        script.replace("__MAP_NAME__", m.get_name())
+        .replace("__LAYER_NAME__", layer.get_name())
+        .replace("__FIELDS__", fields_json)
+        .replace("__ALIASES__", aliases_json)
+    )
+    m.get_root().script.add_child(folium.Element(script))
 
 
 def build_map_html(gdf_data: gpd.GeoDataFrame, basemap_key: str) -> str:
@@ -112,7 +225,7 @@ def build_map_html(gdf_data: gpd.GeoDataFrame, basemap_key: str) -> str:
     ]
     popup_fields = [field for field in MAP_PROPERTIES if field in gdf_data.columns]
     aliases = {field: COLUMN_LABELS.get(field, field) + ": " for field in popup_fields}
-    folium.GeoJson(
+    geojson_layer = folium.GeoJson(
         map_geojson(gdf_data),
         name="Trechos de concessão",
         style_function=style_fn,
@@ -121,14 +234,9 @@ def build_map_html(gdf_data: gpd.GeoDataFrame, basemap_key: str) -> str:
             aliases=[aliases[field] for field in tooltip_fields],
             sticky=False,
         ),
-        popup=folium.GeoJsonPopup(
-            fields=popup_fields,
-            aliases=[aliases[field] for field in popup_fields],
-            localize=True,
-            max_width=420,
-        ),
         smooth_factor=1.5,
     ).add_to(m)
+    add_overlap_selector(m, geojson_layer, popup_fields, aliases)
     return m.get_root().render()
 
 
