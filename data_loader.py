@@ -1,4 +1,6 @@
 import os
+import re
+from pathlib import Path
 
 import geopandas as gpd
 import pandas as pd
@@ -10,6 +12,19 @@ XLSX_PATH = os.path.join(PROJ_DIR, "dados", "base_concessoes_28-08-2026_.xlsx")
 # Aproximadamente 200 m em latitude. Mantém o desenho das rodovias para a
 # visualização nacional e evita enviar mais de um milhão de vértices ao navegador.
 MAP_SIMPLIFICATION_TOLERANCE = 0.002
+REQUIRED_COLUMNS = {
+    "vl_codigo",
+    "vl_br",
+    "vl_extensa",
+    "id_concessao",
+    "nm_fantasia",
+    "vl_extensao_km",
+    "sg_uf_concessoes",
+    "ds_fase",
+    "dt_inicio",
+    "dt_fim",
+    "geometry",
+}
 
 COLUMN_LABELS = {
     "vl_codigo": "Código (PNV)",
@@ -71,6 +86,13 @@ def load_data() -> gpd.GeoDataFrame:
     """Carrega e normaliza o GeoPackage (cache em memória)."""
     gdf = gpd.read_file(GPKG_PATH)
 
+    missing_columns = sorted(REQUIRED_COLUMNS.difference(gdf.columns))
+    if missing_columns:
+        raise ValueError(
+            "A base geográfica não contém as colunas obrigatórias: "
+            + ", ".join(missing_columns)
+        )
+
     date_cols = ["dt_assinatura", "dt_inicio", "dt_fim", "dt_leilao"]
     for c in date_cols:
         gdf[c] = pd.to_datetime(gdf[c], errors="coerce")
@@ -90,6 +112,78 @@ def load_data() -> gpd.GeoDataFrame:
         .set_precision(0.0001)
     )
     return gdf
+
+
+def data_reference_date() -> str:
+    """Extrai a data de referência do nome oficial da base."""
+    match = re.search(r"(\d{2})-(\d{2})-(\d{4})", Path(GPKG_PATH).stem)
+    return "/".join(match.groups()) if match else "Não identificada"
+
+
+def snv_extent_km(df: pd.DataFrame) -> float:
+    """Soma a extensão dos registros do SNV presentes na seleção."""
+    if "vl_extensa" not in df.columns:
+        return 0.0
+    return float(pd.to_numeric(df["vl_extensa"], errors="coerce").sum())
+
+
+def contractual_extent_km(df: pd.DataFrame) -> float:
+    """Soma a extensão contratual uma única vez por concessão."""
+    required = {"id_concessao", "vl_extensao_km"}
+    if not required.issubset(df.columns):
+        return 0.0
+    contracts = df.dropna(subset=["id_concessao"]).drop_duplicates("id_concessao")
+    return float(pd.to_numeric(contracts["vl_extensao_km"], errors="coerce").sum())
+
+
+def distinct_contracts(df: pd.DataFrame, status: str | None = None) -> int:
+    """Conta contratos distintos, opcionalmente limitados a um status."""
+    selected = df if status is None else df.loc[df["status"] == status]
+    return int(selected["id_concessao"].dropna().nunique())
+
+
+def data_quality_report(gdf: gpd.GeoDataFrame) -> pd.DataFrame:
+    """Produz indicadores objetivos de integridade para a base carregada."""
+    geometry = gdf.geometry
+    missing_contract = int(gdf["id_concessao"].isna().sum())
+    missing_code = int(gdf["vl_codigo"].isna().sum())
+    missing_geometry = int(geometry.isna().sum() + geometry.is_empty.sum())
+    invalid_geometry = int((~geometry.isna() & ~geometry.is_empty & ~geometry.is_valid).sum())
+    invalid_dates = int(
+        (
+            gdf["dt_inicio"].notna()
+            & gdf["dt_fim"].notna()
+            & (gdf["dt_inicio"] > gdf["dt_fim"])
+        ).sum()
+    )
+    negative_extent = int(
+        (pd.to_numeric(gdf["vl_extensa"], errors="coerce") < 0).sum()
+        + (pd.to_numeric(gdf["vl_extensao_km"], errors="coerce") < 0).sum()
+    )
+    contract_lengths = (
+        gdf.dropna(subset=["id_concessao"])
+        .groupby("id_concessao")["vl_extensao_km"]
+        .nunique(dropna=True)
+    )
+    inconsistent_contract_extent = int(contract_lengths.gt(1).sum())
+    crs_ok = bool(gdf.crs and gdf.crs.to_epsg() in {4326, 4674})
+
+    checks = [
+        ("Esquema obrigatório", 0, "OK"),
+        (
+            "CRS geográfico compatível (EPSG:4326/4674)",
+            0 if crs_ok else 1,
+            "OK" if crs_ok else "Crítico",
+        ),
+        ("Registros sem ID de concessão", missing_contract, "Atenção"),
+        ("Registros sem código PNV", missing_code, "Atenção"),
+        ("Geometrias ausentes ou vazias", missing_geometry, "Atenção"),
+        ("Geometrias inválidas", invalid_geometry, "Crítico"),
+        ("Datas de início posteriores ao fim", invalid_dates, "Crítico"),
+        ("Extensões negativas", negative_extent, "Crítico"),
+        ("Concessões com extensões divergentes", inconsistent_contract_extent, "Crítico"),
+    ]
+    return pd.DataFrame(checks, columns=["Verificação", "Ocorrências", "Classificação"])
 
 
 @st.cache_data(show_spinner=False)
@@ -185,7 +279,7 @@ def apply_filters(
         out = out[out["dt_fim"].dt.year.isin(anos_venc)]
     if km_range is not None:
         lo, hi = km_range
-        km = out["vl_extensao_km"].fillna(0.0)
+        km = out["vl_extensa"].fillna(0.0)
         out = out[(km >= lo) & (km <= hi)]
     if search_text:
         t = search_text.strip().casefold()
