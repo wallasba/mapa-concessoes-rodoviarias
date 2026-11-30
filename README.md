@@ -9,18 +9,19 @@ Painel Streamlit para exploração da base georreferenciada de concessões rodov
 - mapa Folium com OpenStreetMap opcional;
 - seleção de múltiplas feições coincidentes no mesmo ponto;
 - filtros em cascata por UF contratual, BR, fase, status e concessão;
-- indicadores com distinção entre extensão dos registros SNV e extensão contratual;
-- estatísticas, tabela, dicionário, histórico e painel de qualidade dos dados;
+- indicadores e estatísticas de extensão calculados pela união das geometrias SNV;
+- tabela de dados independente da planilha e dicionário com explicações acessíveis das fases;
 - exportação ZIP com CSV e metadados, GeoJSON com metadados e mapa HTML portátil;
 - filtros compartilháveis pela URL;
 - execução automatizada de testes no GitHub Actions.
 
 ## Métricas de extensão
 
-- **Extensão SNV:** soma de `vl_extensa` nos registros filtrados.
-- **Extensão contratual:** soma de `vl_extensao_km` uma única vez por `id_concessao`.
+- **Extensão geométrica SNV:** comprimento geodésico da união das geometrias filtradas; trechos coincidentes ou parcialmente sobrepostos contam uma única vez.
 
-Essa separação evita multiplicar a extensão total de uma concessão pela quantidade de feições do SNV vinculadas ao contrato.
+Nos gráficos por categoria, a união é calculada dentro de cada grupo; por isso, categorias distintas podem compartilhar trechos e seus valores não são necessariamente aditivos.
+
+O dashboard usa tema escuro por padrão. A tabela e os arquivos CSV/GeoJSON usam o esquema local e não precisam abrir a planilha mensal; o XLSX é consultado somente pela aba **Dicionário**.
 
 ## Execução local
 
@@ -41,7 +42,7 @@ Acesse `http://localhost:8501`.
 
 ## Dependências externas do mapa
 
-O raster OpenStreetMap necessita de acesso à internet, mas não exige chave de API. A opção **Sem mapa-base (mais leve)** elimina a requisição de tiles. O download **Mapa portátil (HTML)** é vetorial e não depende de raster, CDN ou acesso externo depois de gerado.
+O raster OpenStreetMap necessita de acesso à internet, mas não exige chave de API. A opção **Sem mapa-base (mais leve)** elimina a requisição de tiles. O download **Mapa interativo com mapa-base (HTML)** preserva o mapa-base selecionado e requer internet para carregar tiles e recursos externos. O **Mapa vetorial offline (HTML)** é autocontido e não inclui mapa-base.
 
 ## Dados
 

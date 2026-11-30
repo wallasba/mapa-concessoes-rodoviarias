@@ -1,14 +1,60 @@
-import os
 import re
+import time
+from datetime import datetime
 from pathlib import Path
 
 import geopandas as gpd
 import pandas as pd
 import streamlit as st
+from pyproj import Geod
+from shapely import union_all
 
-PROJ_DIR = os.path.dirname(os.path.abspath(__file__))
-GPKG_PATH = os.path.join(PROJ_DIR, "dados", "base_concessoes_28-08-2026.gpkg")
-XLSX_PATH = os.path.join(PROJ_DIR, "dados", "base_concessoes_28-08-2026_.xlsx")
+PROJ_DIR = Path(__file__).resolve().parent
+DATA_DIR = PROJ_DIR / "dados"
+MONTHLY_FILE_PATTERN = re.compile(
+    r"^base_concessoes_(\d{2}-\d{2}-\d{4})_?\.(gpkg|xlsx)$", re.IGNORECASE
+)
+
+
+def resolve_data_files(data_dir: Path | str = DATA_DIR) -> tuple[Path, Path]:
+    """Retorna o par GPKG/XLSX completo mais recente encontrado na pasta de dados."""
+    root = Path(data_dir)
+    if not root.is_dir():
+        raise FileNotFoundError(f"A pasta de dados não foi encontrada: {root}")
+    return _select_data_files(
+        (path for path in root.iterdir() if path.is_file()), location=str(root)
+    )
+
+
+def _select_data_files(paths, location: str = "pasta informada") -> tuple[Path, Path]:
+    """Seleciona o par mensal mais recente de uma coleção de caminhos."""
+    monthly_files: dict[datetime, dict[str, list[Path]]] = {}
+    for path in paths:
+        match = MONTHLY_FILE_PATTERN.fullmatch(path.name)
+        if not match:
+            continue
+        try:
+            reference_date = datetime.strptime(match.group(1), "%d-%m-%Y")
+        except ValueError:
+            continue
+        extension = match.group(2).lower()
+        monthly_files.setdefault(reference_date, {}).setdefault(extension, []).append(path)
+
+    complete_dates = [
+        date for date, files in monthly_files.items()
+        if "gpkg" in files and "xlsx" in files
+    ]
+    if not complete_dates:
+        raise FileNotFoundError(
+            "Nenhum par mensal de dados foi encontrado em "
+            f"{location}. Esperados: base_concessoes_DD-MM-AAAA.gpkg e "
+            "base_concessoes_DD-MM-AAAA.xlsx (sublinhado final opcional na planilha)."
+        )
+
+    files = monthly_files[max(complete_dates)]
+    gpkg_path = sorted(files["gpkg"], key=lambda path: path.name.casefold())[0]
+    xlsx_path = sorted(files["xlsx"], key=lambda path: path.name.casefold())[0]
+    return gpkg_path, xlsx_path
 # Aproximadamente 200 m em latitude. Mantém o desenho das rodovias para a
 # visualização nacional e evita enviar mais de um milhão de vértices ao navegador.
 MAP_SIMPLIFICATION_TOLERANCE = 0.002
@@ -18,7 +64,6 @@ REQUIRED_COLUMNS = {
     "vl_extensa",
     "id_concessao",
     "nm_fantasia",
-    "vl_extensao_km",
     "sg_uf_concessoes",
     "ds_fase",
     "dt_inicio",
@@ -39,7 +84,6 @@ COLUMN_LABELS = {
     "nm_fantasia": "Concessionária (fantasia)",
     "nm_popular": "Nome popular",
     "ds_trecho": "Descrição do trecho",
-    "vl_extensao_km": "Extensão (km)",
     "dt_assinatura": "Data de assinatura",
     "dt_inicio": "Início da concessão",
     "dt_fim": "Fim da concessão",
@@ -82,9 +126,9 @@ LEILAO_COLORS = {
 
 
 @st.cache_resource(show_spinner="Carregando base de concessões...")
-def load_data() -> gpd.GeoDataFrame:
+def _load_data(gpkg_path: str, mtime_ns: int, file_size: int) -> gpd.GeoDataFrame:
     """Carrega e normaliza o GeoPackage (cache em memória)."""
-    gdf = gpd.read_file(GPKG_PATH)
+    gdf = gpd.read_file(gpkg_path)
 
     missing_columns = sorted(REQUIRED_COLUMNS.difference(gdf.columns))
     if missing_columns:
@@ -97,7 +141,7 @@ def load_data() -> gpd.GeoDataFrame:
     for c in date_cols:
         gdf[c] = pd.to_datetime(gdf[c], errors="coerce")
 
-    for c in ["vl_km_inic", "vl_km_fina", "vl_extensa", "vl_extensao_km"]:
+    for c in ["vl_km_inic", "vl_km_fina", "vl_extensa"]:
         gdf[c] = pd.to_numeric(gdf[c], errors="coerce")
     gdf["vl_prazo_anos"] = pd.to_numeric(gdf["vl_prazo_anos"], errors="coerce")
 
@@ -114,26 +158,60 @@ def load_data() -> gpd.GeoDataFrame:
     return gdf
 
 
+def load_data() -> gpd.GeoDataFrame:
+    """Resolve e carrega a base mensal mais recente, mantendo cache por versão."""
+    gpkg_path, _ = resolve_data_files()
+    stat = gpkg_path.stat()
+    return _load_data(str(gpkg_path), stat.st_mtime_ns, stat.st_size)
+
+
 def data_reference_date() -> str:
     """Extrai a data de referência do nome oficial da base."""
-    match = re.search(r"(\d{2})-(\d{2})-(\d{4})", Path(GPKG_PATH).stem)
+    gpkg_path, _ = resolve_data_files()
+    match = re.search(r"(\d{2})-(\d{2})-(\d{4})", gpkg_path.stem)
     return "/".join(match.groups()) if match else "Não identificada"
 
 
 def snv_extent_km(df: pd.DataFrame) -> float:
-    """Soma a extensão dos registros do SNV presentes na seleção."""
-    if "vl_extensa" not in df.columns:
-        return 0.0
-    return float(pd.to_numeric(df["vl_extensa"], errors="coerce").sum())
+    """Calcula o comprimento geodésico único das geometrias SNV selecionadas."""
+    geometries = _snv_geometries(df)
+    if geometries is None:
+        if "vl_extensa" not in df.columns:
+            return 0.0
+        return float(pd.to_numeric(df["vl_extensa"], errors="coerce").sum())
+    return _unique_geodesic_length_km(geometries)
 
 
-def contractual_extent_km(df: pd.DataFrame) -> float:
-    """Soma a extensão contratual uma única vez por concessão."""
-    required = {"id_concessao", "vl_extensao_km"}
-    if not required.issubset(df.columns):
+def snv_extent_by_group(df: pd.DataFrame, group_column: str) -> pd.Series:
+    """Calcula a extensão espacial única por grupo, sem duplicar sobreposições internas."""
+    if group_column not in df.columns:
+        return pd.Series(dtype=float)
+    values = {
+        key: snv_extent_km(group)
+        for key, group in df.groupby(group_column, dropna=True, sort=False)
+    }
+    return pd.Series(values, dtype=float)
+
+
+def _snv_geometries(df: pd.DataFrame):
+    """Retorna geometrias válidas em SIRGAS 2000; None indica ausência de coluna/CRS."""
+    if "geometry" not in df.columns or not hasattr(df, "crs") or df.crs is None:
+        return None
+    geometries = df.geometry.dropna()
+    geometries = geometries.loc[~geometries.is_empty]
+    if geometries.empty:
+        return []
+    if geometries.crs.to_epsg() != 4674:
+        geometries = geometries.to_crs("EPSG:4674")
+    return list(geometries)
+
+
+def _unique_geodesic_length_km(geometries) -> float:
+    if not geometries:
         return 0.0
-    contracts = df.dropna(subset=["id_concessao"]).drop_duplicates("id_concessao")
-    return float(pd.to_numeric(contracts["vl_extensao_km"], errors="coerce").sum())
+    merged = union_all(geometries)
+    # EPSG:4674 usa o elipsoide GRS 80.
+    return float(Geod(ellps="GRS80").geometry_length(merged) / 1000)
 
 
 def distinct_contracts(df: pd.DataFrame, status: str | None = None) -> int:
@@ -156,16 +234,7 @@ def data_quality_report(gdf: gpd.GeoDataFrame) -> pd.DataFrame:
             & (gdf["dt_inicio"] > gdf["dt_fim"])
         ).sum()
     )
-    negative_extent = int(
-        (pd.to_numeric(gdf["vl_extensa"], errors="coerce") < 0).sum()
-        + (pd.to_numeric(gdf["vl_extensao_km"], errors="coerce") < 0).sum()
-    )
-    contract_lengths = (
-        gdf.dropna(subset=["id_concessao"])
-        .groupby("id_concessao")["vl_extensao_km"]
-        .nunique(dropna=True)
-    )
-    inconsistent_contract_extent = int(contract_lengths.gt(1).sum())
+    negative_extent = int((pd.to_numeric(gdf["vl_extensa"], errors="coerce") < 0).sum())
     crs_ok = bool(gdf.crs and gdf.crs.to_epsg() in {4326, 4674})
 
     checks = [
@@ -180,24 +249,30 @@ def data_quality_report(gdf: gpd.GeoDataFrame) -> pd.DataFrame:
         ("Geometrias ausentes ou vazias", missing_geometry, "Atenção"),
         ("Geometrias inválidas", invalid_geometry, "Crítico"),
         ("Datas de início posteriores ao fim", invalid_dates, "Crítico"),
-        ("Extensões negativas", negative_extent, "Crítico"),
-        ("Concessões com extensões divergentes", inconsistent_contract_extent, "Crítico"),
+        ("Extensões de registro negativas", negative_extent, "Crítico"),
     ]
     return pd.DataFrame(checks, columns=["Verificação", "Ocorrências", "Classificação"])
 
 
-@st.cache_data(show_spinner=False)
 def load_dicionario() -> pd.DataFrame:
-    sheet = pd.read_excel(XLSX_PATH, sheet_name="dicionario_de_dados")
-    sheet.columns = [str(column).strip() for column in sheet.columns]
-    return sheet
+    _, xlsx_path = resolve_data_files()
+    stat = xlsx_path.stat()
+    for attempt in range(3):
+        try:
+            return _load_dicionario(str(xlsx_path), stat.st_mtime_ns, stat.st_size)
+        except PermissionError as error:
+            if attempt == 2:
+                raise PermissionError(
+                    f"Não foi possível ler o dicionário em {xlsx_path}. "
+                    "Feche a planilha no Excel ou aguarde a sincronização do OneDrive e tente novamente."
+                ) from error
+            time.sleep(0.5)
 
 
 @st.cache_data(show_spinner=False)
-def load_historico() -> pd.DataFrame:
-    sheet = pd.read_excel(XLSX_PATH, sheet_name="historico_alteracoes")
-    sheet = sheet.rename(columns={c: str(c).strip() for c in sheet.columns})
-    sheet["DATA"] = pd.to_datetime(sheet["DATA"], errors="coerce")
+def _load_dicionario(xlsx_path: str, mtime_ns: int, file_size: int) -> pd.DataFrame:
+    sheet = pd.read_excel(xlsx_path, sheet_name="dicionario_de_dados")
+    sheet.columns = [str(column).strip() for column in sheet.columns]
     return sheet
 
 
@@ -244,7 +319,15 @@ def _derive_leilao(dt: object) -> str:
 
 
 def _build_search_haystack(gdf: gpd.GeoDataFrame) -> pd.Series:
-    cols = ["ds_trecho", "ds_local_i", "ds_local_f", "vl_codigo", "nm_fantasia", "nm_empresa"]
+    cols = [
+        "vl_br",
+        "ds_trecho",
+        "ds_local_i",
+        "ds_local_f",
+        "vl_codigo",
+        "nm_fantasia",
+        "nm_empresa",
+    ]
     parts = [gdf[c].fillna("").astype(str) for c in cols if c in gdf.columns]
     return pd.concat(parts, axis=1).agg(" ".join, axis=1).str.casefold()
 
@@ -256,7 +339,6 @@ def apply_filters(
     fases=None,
     statuses=None,
     concessions=None,
-    km_range=None,
     search_text=None,
     anos_venc=None,
     empresas=None,
@@ -277,10 +359,6 @@ def apply_filters(
         out = out[out["nm_empresa"].isin(empresas)]
     if anos_venc:
         out = out[out["dt_fim"].dt.year.isin(anos_venc)]
-    if km_range is not None:
-        lo, hi = km_range
-        km = out["vl_extensa"].fillna(0.0)
-        out = out[(km >= lo) & (km <= hi)]
     if search_text:
         t = search_text.strip().casefold()
         out = out[out["pesquisa"].str.contains(t, regex=False)]
@@ -288,11 +366,9 @@ def apply_filters(
 
 
 def formatted_table(df: gpd.GeoDataFrame) -> pd.DataFrame:
-    """Usa o dicionário como fonte única de nomes e ordenação das colunas."""
-    dictionary = load_dicionario()
-    cols = [
-        column
-        for column in dictionary["Nome da Coluna"].dropna().astype(str)
-        if column in df.columns
-    ]
+    """Ordena colunas pelo esquema local sem depender da planilha XLSX."""
+    excluded = {"geometry", "geometry_mapa", "pesquisa", "vl_extensao_km"}
+    cols = [column for column in COLUMN_LABELS if column in df.columns]
+    extras = [column for column in df.columns if column not in cols and column not in excluded]
+    cols.extend(extras)
     return df[cols].copy()

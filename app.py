@@ -18,15 +18,13 @@ from data_loader import (
     LEILAO_COLORS,
     STATUS_ORDER,
     apply_filters,
-    contractual_extent_km,
-    data_quality_report,
     data_reference_date,
     distinct_contracts,
     formatted_table,
     load_data,
     load_dicionario,
-    load_historico,
     snv_extent_km,
+    snv_extent_by_group,
 )
 
 st.set_page_config(
@@ -40,11 +38,65 @@ MAP_WIDTH = 1200
 MAP_HEIGHT = 660
 PORTABLE_MAP_WIDTH = 1200
 PORTABLE_MAP_HEIGHT = 660
-MAP_RENDER_VERSION = 4
+MAP_RENDER_VERSION = 5
 BASEMAPS = {
     "OpenStreetMap (raster)": "OpenStreetMap",
     "Sem mapa-base (mais leve)": None,
 }
+STATUS_CHART_COLORS = dict(
+    zip(STATUS_ORDER, ["#2da77a", "#e3a83b", "#929aa4", "#697586"])
+)
+FASE_EXPLANATIONS = {
+    "Concessão": "Trecho incluído em uma concessão rodoviária, com uma empresa responsável pela operação e pelas obrigações do contrato.",
+    "Concessão – otimização": "Contrato existente em processo de ajustes para manter a prestação do serviço e viabilizar investimentos.",
+    "Concessão – aditivo": "Contrato que recebeu uma alteração formal, como a inclusão, a mudança ou a reprogramação de obrigações.",
+    "Concessão – termo de arrolamento": "Cadastro associado ao inventário e à transferência de bens ligados à rodovia ou à concessão.",
+    "Processo de concessão": "Trecho em alguma etapa de preparação ou andamento para ser concedido. O rótulo, sozinho, não indica que a operação já começou.",
+    "Processo de concessão – leiloado": "O cadastro indica que houve leilão. Esse rótulo, sozinho, não confirma a assinatura do contrato nem o início da operação.",
+    "Encerrado": "Concessão marcada como encerrada na base. Consulte as datas e o status para entender a situação registrada.",
+    "Sem informação": "A base não informa uma fase para este trecho.",
+}
+
+
+def apply_visual_theme() -> None:
+    """Aplica ajustes visuais leves sobre o tema nativo do Streamlit."""
+    st.markdown(
+        """
+        <style>
+        .block-container { max-width: 1480px; padding-top: 1.8rem; padding-bottom: 3rem; }
+        [data-testid="stSidebar"] { background: #121820; }
+        [data-testid="stMetric"] {
+            background: #151c24; border: 1px solid #303944;
+            border-radius: 12px; padding: .85rem 1rem;
+        }
+        @media (max-width: 768px) {
+            .block-container { padding: 1rem 1rem 2rem; }
+        }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def style_figure(fig):
+    """Aplica tipografia, margens e linhas consistentes aos gráficos Plotly."""
+    fig.update_layout(
+        template="plotly_dark",
+        font={"family": "Arial, sans-serif", "size": 12, "color": "#e6edf3"},
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
+        margin={"l": 18, "r": 18, "t": 58, "b": 24},
+        title={"x": 0.02, "xanchor": "left", "font": {"size": 17}},
+        hoverlabel={"bgcolor": "#202a35", "font": {"color": "#e6edf3"}},
+    )
+    fig.update_xaxes(showgrid=False, zeroline=False, linecolor="#303944")
+    fig.update_yaxes(gridcolor="#303944", zeroline=False)
+    return fig
+
+
+def show_chart(fig) -> None:
+    with st.container(border=True):
+        st.plotly_chart(style_figure(fig), width="stretch", config={"displaylogo": False})
 MAP_PROPERTIES = [
     "vl_codigo",
     "vl_br",
@@ -55,7 +107,6 @@ MAP_PROPERTIES = [
     "ds_trecho",
     "fase_rotulo",
     "status",
-    "vl_extensao_km",
     "dt_assinatura",
     "dt_inicio",
     "dt_fim",
@@ -70,9 +121,6 @@ def map_geojson(gdf_data: gpd.GeoDataFrame) -> dict:
         geometry=gdf_data["geometry_mapa"],
         crs=gdf_data.crs,
     )
-    map_data["vl_extensao_km"] = pd.to_numeric(
-        map_data["vl_extensao_km"], errors="coerce"
-    ).round(1)
     for column in ("dt_assinatura", "dt_inicio", "dt_fim"):
         if column in map_data.columns:
             map_data[column] = pd.to_datetime(map_data[column], errors="coerce").dt.strftime(
@@ -339,7 +387,6 @@ def export_metadata(df: pd.DataFrame) -> dict:
         "quantidade_registros": int(len(df)),
         "quantidade_concessoes": distinct_contracts(df),
         "extensao_registros_snv_km": round(snv_extent_km(df), 2),
-        "extensao_contratual_km": round(contractual_extent_km(df), 2),
         "crs": str(getattr(df, "crs", "Não informado")),
     }
 
@@ -367,29 +414,50 @@ def legend_html(items: list, colors: dict) -> str:
         f'border-radius:2px;margin-right:6px;display:inline-block;"></span>{c}</span>'
         for c in items
     )
-    return f'<div style="font-size:12px;color:#555;padding:4px 0;">{badges}</div>'
+    return f'<div style="font-size:12px;color:#cbd5e1;padding:4px 0;">{badges}</div>'
+
+
+def render_filter_summary(
+    ufs, brs, fases, statuses, concessions, empresas, years, search
+):
+    active = []
+    for label, values in (
+        ("UF", ufs),
+        ("BR", brs),
+        ("Fase", fases),
+        ("Status", statuses),
+        ("Concessionária", concessions),
+        ("Empresa", empresas),
+        ("Vencimento", years),
+    ):
+        if values:
+            active.append(f"{label}: {', '.join(map(str, values))}")
+    if search.strip():
+        active.append(f"Busca: {search.strip()}")
+
+    with st.container(border=True):
+        st.caption("Filtros ativos")
+        st.write("  ·  ".join(active) if active else "Todos os registros da base")
 
 
 def kpis(df):
     total_snv_km = snv_extent_km(df)
-    total_contract_km = contractual_extent_km(df)
     ativas = distinct_contracts(df, "Concessão ativa")
     concessoes = distinct_contracts(df)
-    st.markdown(f"**{len(df):,} segmentos** exibidos de um total de {len(load_data()):,} na base completa.", )
-    c1, c2, c3, c4, c5 = st.columns(5)
-    c1.metric("Registros SNV", f"{len(df):,}", help="Feições da base após os filtros.")
-    c2.metric(
-        "Extensão SNV (km)",
-        f"{total_snv_km:,.0f}",
-        help="Soma do campo vl_extensa para os registros filtrados.",
-    )
-    c3.metric(
-        "Extensão contratual (km)",
-        f"{total_contract_km:,.0f}",
-        help="Soma de vl_extensao_km uma única vez por id_concessao.",
-    )
-    c4.metric("Concessões distintas", f"{concessoes:,}")
-    c5.metric("Concessões ativas", f"{ativas:,}")
+    st.caption(f"{len(df):,} segmentos exibidos de {len(load_data()):,} na base completa")
+    c1, c2, c3, c4 = st.columns(4)
+    with c1.container(border=True):
+        st.metric("Registros SNV", f"{len(df):,}", help="Feições da base após os filtros.")
+    with c2.container(border=True):
+        st.metric(
+            "Extensão SNV (km)",
+            f"{total_snv_km:,.0f}",
+            help="Comprimento geodésico da união das geometrias SNV filtradas; sobreposições contam uma vez.",
+        )
+    with c3.container(border=True):
+        st.metric("Concessões distintas", f"{concessoes:,}")
+    with c4.container(border=True):
+        st.metric("Concessões ativas", f"{ativas:,}")
 
 
 def tab_mapa(df, basemap_key: str):
@@ -428,12 +496,23 @@ def tab_mapa(df, basemap_key: str):
     )
     if leilao_present:
         st.markdown(legend_html(leilao_present, LEILAO_COLORS), unsafe_allow_html=True)
-    st.download_button(
-        "⬇️ Baixar mapa portátil (HTML)",
-        build_portable_map_html(map_rows).encode("utf-8"),
-        file_name="mapa_concessoes_portatil.html",
-        mime="text/html",
-    )
+    download_map, download_offline = st.columns(2)
+    with download_map:
+        st.download_button(
+            "⬇️ Baixar mapa interativo com mapa-base (HTML)",
+            map_html.encode("utf-8"),
+            file_name="mapa_concessoes_com_mapa_base.html",
+            mime="text/html",
+            help="Mantém o mapa-base selecionado. É necessário acesso à internet para carregar os tiles e recursos do mapa.",
+        )
+    with download_offline:
+        st.download_button(
+            "Baixar mapa vetorial offline (HTML)",
+            build_portable_map_html(map_rows).encode("utf-8"),
+            file_name="mapa_concessoes_offline.html",
+            mime="text/html",
+            help="Arquivo leve e autocontido, sem mapa-base ou acesso à internet.",
+        )
 
 
 def sys_fases(df):
@@ -443,22 +522,36 @@ def sys_fases(df):
     return ordered
 
 
+def render_phase_guide() -> None:
+    with st.sidebar.expander("Entenda as fases", expanded=False):
+        st.caption(
+            "Fase descreve a classificação do trecho na base. Ela não substitui o status "
+            "nem confirma, por si só, se a operação já começou."
+        )
+        for phase in FASE_COLORS:
+            st.markdown(f"**{phase}** — {FASE_EXPLANATIONS[phase]}")
+        st.caption(
+            "Referências: [otimização de contratos](https://www.gov.br/antt/pt-br/cadeia-de-valor-antt/promocao-de-outorga-infraestrutura-rodoviaria-concedida/desenvolver-e-acompanhar-projetos-de-reestruturacao-da-infraestrutura-rodoviaria), "
+            "[alterações contratuais](https://anttlegis.antt.gov.br/action/ActionDatalegis.php?acao=abrirTextoAto&cod_menu=10602&cod_modulo=422&link=S&numeroAto=00006063&orgao=DG%2FANTT%2FMT&seqAto=000&tipo=RES&valorAno=2025) e "
+            "[termo de arrolamento e transferência de bens](https://anttlegis.antt.gov.br/action/TematicaAction.php?acao=abrirVinculos&cod_menu=7220&cod_modulo=392&cotematica=13446506)."
+        )
+
+
 def tab_estatisticas(df):
     if len(df) == 0:
         st.warning("Nenhum segmento com os filtros atuais.")
         return
     c1, c2 = st.columns(2)
     with c1:
-        uf_km = df.groupby("sg_uf_concessoes")["vl_extensa"].sum().sort_values(ascending=False)
+        uf_km = snv_extent_by_group(df, "sg_uf_concessoes").sort_values(ascending=False)
         fig = px.bar(
             x=uf_km.index,
             y=uf_km.values,
             labels={"x": "UF da concessão", "y": "km"},
-            title="Extensão dos registros SNV por UF",
-            color=uf_km.index,
-            color_discrete_sequence=px.colors.qualitative.Set2,
+            title="Extensão espacial única SNV por UF",
+            color_discrete_sequence=["#176b5b"],
         )
-        st.plotly_chart(fig, width="stretch")
+        show_chart(fig)
     with c2:
         fase_cnt = df["fase_rotulo"].value_counts()
         fig2 = go.Figure(
@@ -470,43 +563,36 @@ def tab_estatisticas(df):
             )
         )
         fig2.update_layout(title="Trechos por fase")
-        st.plotly_chart(fig2, width="stretch")
+        show_chart(fig2)
 
     c3, c4 = st.columns(2)
     with c3:
-        contracts = df.dropna(subset=["id_concessao"]).drop_duplicates("id_concessao")
-        top = (
-            contracts.groupby("nm_fantasia")["vl_extensao_km"]
-            .sum()
-            .sort_values(ascending=True)
-            .tail(15)
-        )
+        top = snv_extent_by_group(df, "nm_fantasia").sort_values(ascending=True).tail(15)
         fig3 = px.bar(
             x=top.values,
             y=top.index,
             orientation="h",
             labels={"x": "km", "y": ""},
-            title="Top 15 concessionárias por extensão contratual",
-            color_discrete_sequence=px.colors.qualitative.Bold,
+            title="Top 15 concessionárias por extensão geométrica única",
+            color_discrete_sequence=["#176b5b"],
         )
-        st.plotly_chart(fig3, width="stretch")
+        show_chart(fig3)
     with c4:
         anos = df.dropna(subset=["dt_inicio"])["dt_inicio"].dt.year.value_counts().sort_index()
-        st.plotly_chart(
+        show_chart(
             px.bar(
                 x=anos.index,
                 y=anos.values,
                 labels={"x": "Ano", "y": "Trechos"},
                 title="Início de contratos por ano",
-                color_discrete_sequence=["#2ca02c"],
-            ),
-            width="stretch",
+                color_discrete_sequence=["#176b5b"],
+            )
         )
 
     c5, c6 = st.columns(2)
     with c5:
         br_km = (
-            df.groupby("vl_br")["vl_extensa"].sum().sort_values(ascending=False).head(12)
+            snv_extent_by_group(df, "vl_br").sort_values(ascending=False).head(12)
         )
         fig5 = px.bar(
             x=br_km.index,
@@ -514,28 +600,21 @@ def tab_estatisticas(df):
             labels={"x": "BR", "y": "km"},
             title="Top 12 rodovias (BR) por extensão",
         )
-        st.plotly_chart(fig5, width="stretch")
+        show_chart(fig5)
     with c6:
         status_km = (
-            df.groupby("status")["vl_extensa"]
-            .sum()
+            snv_extent_by_group(df, "status")
             .reindex([s for s in STATUS_ORDER if s in df["status"].unique()])
         )
-        st.plotly_chart(
+        show_chart(
             px.bar(
                 x=status_km.index,
                 y=status_km.values,
                 labels={"x": "Status", "y": "km"},
-                title="Extensão dos registros SNV por status",
+                title="Extensão espacial única SNV por status",
                 color=status_km.index,
-                color_discrete_map={
-                    "Concessão ativa": "#1f77b4",
-                    "Em processo": "#ff7f0e",
-                    "Encerrado": "#d62728",
-                    "Sem informação": "#7f7f7f",
-                },
+                color_discrete_map=STATUS_CHART_COLORS,
             ),
-            width="stretch",
         )
 
 
@@ -572,50 +651,13 @@ def tab_dados(df):
 
 
 def tab_dicionario():
-    dic = load_dicionario()
+    try:
+        dic = load_dicionario()
+    except (FileNotFoundError, PermissionError, OSError) as error:
+        st.error(str(error))
+        return
     st.markdown("Dicionário de dados da base de concessões rodoviárias.")
     st.dataframe(dic, width="stretch", hide_index=True)
-
-
-def tab_historico():
-    hist = load_historico()
-    st.markdown("Histórico de alterações recentes na base.")
-    for _, r in hist.iterrows():
-        data = r["DATA"].strftime("%d/%m/%Y") if pd.notna(r["DATA"]) else str(r["DATA"])
-        with st.container(border=True):
-            st.markdown(f"##### ID {r['ID']} — {data}")
-            st.write(r["ALTERAÇÕES"])
-
-
-def tab_qualidade(df: gpd.GeoDataFrame) -> None:
-    """Apresenta transparência sobre integridade e cobertura da base."""
-    report = data_quality_report(df)
-    critical = int(
-        report.loc[
-            (report["Classificação"] == "Crítico") & (report["Ocorrências"] > 0),
-            "Ocorrências",
-        ].sum()
-    )
-    warnings = int(
-        report.loc[
-            (report["Classificação"] == "Atenção") & (report["Ocorrências"] > 0),
-            "Ocorrências",
-        ].sum()
-    )
-    c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Referência da base", data_reference_date())
-    c2.metric("Registros avaliados", f"{len(df):,}")
-    c3.metric("Ocorrências críticas", f"{critical:,}")
-    c4.metric("Pontos de atenção", f"{warnings:,}")
-    if critical:
-        st.error("A base possui ocorrências críticas que devem ser analisadas.")
-    else:
-        st.success("Nenhuma inconsistência crítica foi identificada nas verificações automáticas.")
-    st.dataframe(report, width="stretch", hide_index=True)
-    st.caption(
-        "As verificações cobrem esquema, CRS, geometrias, datas, extensões e consistência por concessão. "
-        "Registros sem geometria podem continuar disponíveis na aba Dados, mas não são desenhados no mapa."
-    )
 
 
 def clear_filter_keys(keys: list[str]) -> None:
@@ -626,7 +668,7 @@ def clear_filter_keys(keys: list[str]) -> None:
 
 def query_default(key: str, parameter: str, options: list, cast=str) -> list | None:
     """Lê seleções iniciais da URL sem sobrescrever o estado da sessão."""
-    if key in st.session_state:
+    if key in st.session_state or st.session_state.get("_filters_initialized"):
         return None
     raw = st.query_params.get(parameter)
     if not raw:
@@ -685,7 +727,7 @@ def sidebar_filters(df):
             placeholder="Todas as UFs de concessão",
             key="f_uf",
             on_change=clear_filter_keys,
-            args=(["f_br", "f_fase", "f_status", "f_concessao", "f_empresa", "f_ano", "f_km", "f_search"],),
+            args=(["f_br", "f_fase", "f_status", "f_concessao", "f_empresa", "f_ano", "f_search"],),
         )
         after_uf = apply_filters(df, ufs=ufs)
         br_options = sorted({str(x) for x in after_uf["vl_br"].dropna().unique()})
@@ -696,7 +738,7 @@ def sidebar_filters(df):
             placeholder="Todas as BRs",
             key="f_br",
             on_change=clear_filter_keys,
-            args=(["f_fase", "f_status", "f_concessao", "f_empresa", "f_ano", "f_km", "f_search"],),
+            args=(["f_fase", "f_status", "f_concessao", "f_empresa", "f_ano", "f_search"],),
         )
     after_location = apply_filters(after_uf, brs=brs)
     with st.sidebar.expander("Situação", expanded=True):
@@ -708,8 +750,9 @@ def sidebar_filters(df):
             placeholder="Todas as fases",
             key="f_fase",
             on_change=clear_filter_keys,
-            args=(["f_status", "f_concessao", "f_empresa", "f_ano", "f_km", "f_search"],),
+            args=(["f_status", "f_concessao", "f_empresa", "f_ano", "f_search"],),
         )
+        render_phase_guide()
         after_fase = apply_filters(after_location, fases=fases)
         status_options = [s for s in STATUS_ORDER if s in set(after_fase["status"].unique())]
         statuses = st.multiselect(
@@ -719,7 +762,7 @@ def sidebar_filters(df):
             placeholder="Todos os status",
             key="f_status",
             on_change=clear_filter_keys,
-            args=(["f_concessao", "f_empresa", "f_ano", "f_km", "f_search"],),
+            args=(["f_concessao", "f_empresa", "f_ano", "f_search"],),
         )
     after_situacao = apply_filters(after_fase, statuses=statuses)
     with st.sidebar.expander("Concessão", expanded=False):
@@ -731,7 +774,7 @@ def sidebar_filters(df):
             placeholder="Todas",
             key="f_concessao",
             on_change=clear_filter_keys,
-            args=(["f_empresa", "f_ano", "f_km", "f_search"],),
+            args=(["f_empresa", "f_ano", "f_search"],),
         )
         after_concessao = apply_filters(after_situacao, concessions=concessions)
         company_options = sorted(after_concessao["nm_empresa"].dropna().unique())
@@ -742,7 +785,7 @@ def sidebar_filters(df):
             placeholder="Todas",
             key="f_empresa",
             on_change=clear_filter_keys,
-            args=(["f_ano", "f_km", "f_search"],),
+            args=(["f_ano", "f_search"],),
         )
     after_empresa = apply_filters(after_concessao, empresas=empresas)
     with st.sidebar.expander("Vencimento", expanded=False):
@@ -754,21 +797,14 @@ def sidebar_filters(df):
             placeholder="Todos",
             key="f_ano",
         )
-    observed_max_km = float(df["vl_extensa"].fillna(0).max())
-    max_km = max(5, math.ceil(observed_max_km / 5) * 5)
-    if "f_km" in st.session_state:
-        current_min, current_max = st.session_state["f_km"]
-        if current_min < 0 or current_max > max_km:
-            st.session_state.pop("f_km")
-    km_range = st.sidebar.slider(
-        "Extensão do registro SNV (km)", 0, max_km, (0, max_km), step=5, key="f_km"
-    )
     search_default = "" if "f_search" in st.session_state else str(st.query_params.get("busca", ""))
     search = st.sidebar.text_input(
         "🔎 Buscar (BR, trecho, local, código)", value=search_default, key="f_search"
     )
     if st.sidebar.button("🔗 Gerar link desta seleção", width="stretch"):
-        publish_filter_query(ufs, brs, fases, statuses, concessions, empresas, anos, search)
+        publish_filter_query(
+            ufs, brs, fases, statuses, concessions, empresas, anos, search
+        )
         st.sidebar.success("A URL foi atualizada e já pode ser copiada.")
     if st.sidebar.button("Limpar filtros", width="stretch"):
         for key in [
@@ -779,16 +815,17 @@ def sidebar_filters(df):
             "f_concessao",
             "f_empresa",
             "f_ano",
-            "f_km",
             "f_search",
         ]:
             st.session_state.pop(key, None)
         st.query_params.clear()
         st.rerun()
-    return ufs, brs, fases, statuses, concessions, empresas, anos, km_range, search
+    st.session_state["_filters_initialized"] = True
+    return ufs, brs, fases, statuses, concessions, empresas, anos, search
 
 
 def main():
+    apply_visual_theme()
     try:
         data = load_data()
     except (FileNotFoundError, ValueError, OSError) as error:
@@ -797,7 +834,7 @@ def main():
 
     st.title("🛣️ Mapa de Concessões Rodoviárias Federais")
     st.caption(
-        f"Base do SNV — concessionárias de rodovias federais no Brasil. "
+        f"COLEP — concessionárias de rodovias federais no Brasil. "
         f"Referência: {data_reference_date()}."
     )
 
@@ -806,7 +843,7 @@ def main():
         list(BASEMAPS),
         help="OpenStreetMap usa tiles remotos; a opção sem mapa-base não faz essa requisição.",
     )
-    ufs, brs, fases, statuses, concessions, empresas, anos, km_range, search = sidebar_filters(data)
+    ufs, brs, fases, statuses, concessions, empresas, anos, search = sidebar_filters(data)
 
     filtered = apply_filters(
         data,
@@ -815,14 +852,16 @@ def main():
         fases,
         statuses,
         concessions,
-        km_range,
-        search.strip() or None,
+        search_text=search.strip() or None,
         anos_venc=anos,
         empresas=empresas,
     )
 
+    render_filter_summary(
+        ufs, brs, fases, statuses, concessions, empresas, anos, search,
+    )
     kpis(filtered)
-    views = ["🗺️ Mapa", "📊 Estatísticas", "📋 Dados", "✅ Qualidade", "📖 Dicionário", "🕓 Histórico"]
+    views = ["Mapa", "Estatísticas", "Dados", "Dicionário"]
     requested_view = str(st.query_params.get("visao", views[0]))
     default_view = requested_view if requested_view in views else views[0]
     view = st.segmented_control(
@@ -834,18 +873,14 @@ def main():
         width="stretch",
     )
 
-    if view == "🗺️ Mapa":
+    if view == "Mapa":
         tab_mapa(filtered, basemap_key)
-    elif view == "📊 Estatísticas":
+    elif view == "Estatísticas":
         tab_estatisticas(filtered)
-    elif view == "📋 Dados":
+    elif view == "Dados":
         tab_dados(filtered)
-    elif view == "✅ Qualidade":
-        tab_qualidade(data)
-    elif view == "📖 Dicionário":
+    elif view == "Dicionário":
         tab_dicionario()
-    elif view == "🕓 Histórico":
-        tab_historico()
 
 
 if __name__ == "__main__":
