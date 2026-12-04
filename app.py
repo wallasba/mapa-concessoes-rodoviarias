@@ -38,7 +38,7 @@ MAP_WIDTH = 1200
 MAP_HEIGHT = 660
 PORTABLE_MAP_WIDTH = 1200
 PORTABLE_MAP_HEIGHT = 660
-MAP_RENDER_VERSION = 5
+MAP_RENDER_VERSION = 6
 BASEMAPS = {
     "OpenStreetMap (raster)": "OpenStreetMap",
     "Sem mapa-base (mais leve)": None,
@@ -120,19 +120,25 @@ MAP_PROPERTIES = [
     "status",
     "dt_assinatura",
     "dt_inicio",
-    "dt_fim",
+    "previsao_dt_fim",
+    "ds_referencias",
 ]
+MAP_SUPPORT_PROPERTIES = ["ds_referencias_url"]
 
 
 def map_geojson(gdf_data: gpd.GeoDataFrame) -> dict:
     """Prepara apenas os atributos necessários e a geometria simplificada."""
-    properties = [column for column in MAP_PROPERTIES if column in gdf_data.columns]
+    properties = [
+        column
+        for column in (*MAP_PROPERTIES, *MAP_SUPPORT_PROPERTIES)
+        if column in gdf_data.columns
+    ]
     map_data = gpd.GeoDataFrame(
         gdf_data[properties].copy(),
         geometry=gdf_data["geometry_mapa"],
         crs=gdf_data.crs,
     )
-    for column in ("dt_assinatura", "dt_inicio", "dt_fim"):
+    for column in ("dt_assinatura", "dt_inicio", "previsao_dt_fim"):
         if column in map_data.columns:
             map_data[column] = pd.to_datetime(map_data[column], errors="coerce").dt.strftime(
                 "%d/%m/%Y"
@@ -211,9 +217,20 @@ def add_overlap_selector(m: folium.Map, layer, fields: list[str], aliases: dict[
         }
 
         function details(properties) {
-            return fields.map(field => `
-                <tr><th>${escapeHtml(aliases[field] || field)}</th>
-                <td>${escapeHtml(properties[field])}</td></tr>`).join("");
+            return fields.map(field => {
+                let value = escapeHtml(properties[field]);
+                if (field === "ds_referencias" && properties[field]) {
+                    try {
+                        const url = new URL(properties.ds_referencias_url);
+                        if (["http:", "https:"].includes(url.protocol)) {
+                            value = `<a class="reference-link" href="${escapeHtml(url.href)}" target="_blank" rel="noopener noreferrer">${value}</a>`;
+                        }
+                    } catch (error) {
+                        // Mantém o identificador como texto se a URL estiver ausente ou inválida.
+                    }
+                }
+                return `<tr><th>${escapeHtml(aliases[field] || field)}</th><td>${value}</td></tr>`;
+            }).join("");
         }
 
         function showFeatures(event) {
@@ -243,7 +260,7 @@ def add_overlap_selector(m: folium.Map, layer, fields: list[str], aliases: dict[
                     <table>${details(hit.properties)}</table>
                 </section>`).join("");
             const title = hits.length === 1 ? "Feição selecionada" : `${hits.length} feições neste ponto`;
-            L.popup({ maxWidth: 560, minWidth: 340, className: "overlap-popup" })
+            const popup = L.popup({ maxWidth: 560, minWidth: 340, className: "overlap-popup" })
                 .setLatLng(event.latlng)
                 .setContent(`<style>
                     .overlap-popup .leaflet-popup-content { max-height: 360px; overflow-y: auto; }
@@ -253,8 +270,13 @@ def add_overlap_selector(m: folium.Map, layer, fields: list[str], aliases: dict[
                     .overlap-card table { border-collapse: collapse; font-size: 12px; width: 100%; }
                     .overlap-card th { text-align: left; padding: 2px 8px 2px 0; vertical-align: top; white-space: nowrap; }
                     .overlap-card td { padding: 2px 0; }
-                </style><strong>${title}</strong>${cards}`)
-                .openOn(map);
+                </style><strong>${title}</strong>${cards}`);
+            popup.once("add", function () {
+                popup.getElement().querySelectorAll("a.reference-link").forEach(link => {
+                    link.addEventListener("click", clickEvent => clickEvent.stopPropagation());
+                });
+            });
+            popup.openOn(map);
         }
 
         map.on("click", showFeatures);
@@ -300,7 +322,8 @@ def build_map_html(gdf_data: gpd.GeoDataFrame, basemap_key: str) -> str:
             "fase_rotulo",
             "dt_assinatura",
             "dt_inicio",
-            "dt_fim",
+            "previsao_dt_fim",
+            "ds_referencias",
         )
         if field in gdf_data.columns
     ]
@@ -487,7 +510,11 @@ def tab_mapa(df, basemap_key: str):
     signature = map_signature(map_rows, basemap_key)
     current_signature = st.session_state.get("map_signature")
     refresh = st.button("Atualizar mapa com os filtros atuais", type="primary", key="map_refresh")
-    if current_signature is None or refresh:
+    render_version_changed = (
+        current_signature is not None
+        and current_signature[0] != MAP_RENDER_VERSION
+    )
+    if current_signature is None or refresh or render_version_changed:
         with st.spinner("Preparando mapa interativo..."):
             st.session_state["map_html"] = build_map_html(map_rows, basemap_key)
             st.session_state["map_signature"] = signature
@@ -850,7 +877,7 @@ def sidebar_filters(df):
         )
     after_empresa = apply_filters(after_concessao, empresas=empresas)
     with st.sidebar.expander("Vencimento", expanded=False):
-        year_options = sorted(after_empresa["dt_fim"].dropna().dt.year.astype(int).unique().tolist())
+        year_options = sorted(after_empresa["previsao_dt_fim"].dropna().dt.year.astype(int).unique().tolist())
         anos = st.multiselect(
             "Ano da previsão do fim da concessão",
             year_options,

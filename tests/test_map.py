@@ -25,21 +25,36 @@ from test_data_loader import sample_data
 
 def test_map_html_contains_leaflet_and_overlap_selector():
     data = sample_data()
+    data["ds_referencias"] = ["Referência <A&B>", None, "Fonte C"]
+    data["ds_referencias_url"] = ["https://example.com/ref-a", None, "javascript:alert(1)"]
     data["geometry_mapa"] = data.geometry
     html = build_map_html(valid_map_rows(data), "Sem mapa-base (mais leve)")
     assert "leaflet" in html.casefold()
     assert "indexedLayers" in html
     assert "map.on(\"click\", showFeatures)" in html
     assert "Previsão do fim da concessão" in html
+    assert "ds_referencias" in html
+    assert "Referências" in html
+    assert "escapeHtml(properties[field])" in html
+    assert "new URL(properties.ds_referencias_url)" in html
+    assert 'target="_blank" rel="noopener noreferrer"' in html
+    assert 'class="reference-link"' in html
+    assert 'link.addEventListener("click", clickEvent => clickEvent.stopPropagation())' in html
+    assert '["http:", "https:"]' in html
 
 
 def test_map_geojson_uses_only_expected_properties():
     data = sample_data()
+    data["ds_referencias"] = ["Referência <A&B>", None, "Fonte C"]
+    data["ds_referencias_url"] = ["https://example.com/ref-a", None, "https://example.com/ref-c"]
     data["geometry_mapa"] = data.geometry
     payload = map_geojson(data)
     assert len(payload["features"]) == 3
     assert "pesquisa" not in payload["features"][0]["properties"]
     assert "vl_extensao_km" not in payload["features"][0]["properties"]
+    assert payload["features"][0]["properties"]["ds_referencias"] == "Referência <A&B>"
+    assert payload["features"][1]["properties"]["ds_referencias"] is None
+    assert payload["features"][0]["properties"]["ds_referencias_url"] == "https://example.com/ref-a"
 
 
 def test_export_metadata_contains_only_geometry_extent():

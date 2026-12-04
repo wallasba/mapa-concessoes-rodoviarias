@@ -36,7 +36,7 @@ def sample_data() -> gpd.GeoDataFrame:
             "status": ["Concessão ativa", "Concessão ativa", "Em processo"],
             "situacao_leilao": ["Sem informação"] * 3,
             "dt_inicio": pd.to_datetime(["2020-01-01", "2020-01-01", "2025-01-01"]),
-            "dt_fim": pd.to_datetime(["2030-01-01", "2030-01-01", "2035-01-01"]),
+            "previsao_dt_fim": pd.to_datetime(["2030-01-01", "2030-01-01", "2035-01-01"]),
             "pesquisa": ["001 a", "002 a", "003 b"],
         },
         geometry=[

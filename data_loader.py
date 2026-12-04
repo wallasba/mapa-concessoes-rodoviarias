@@ -67,7 +67,7 @@ REQUIRED_COLUMNS = {
     "sg_uf_concessoes",
     "ds_fase",
     "dt_inicio",
-    "dt_fim",
+    "previsao_dt_fim",
     "geometry",
 }
 
@@ -86,7 +86,8 @@ COLUMN_LABELS = {
     "ds_trecho": "Descrição do trecho",
     "dt_assinatura": "Data de assinatura",
     "dt_inicio": "Início da concessão",
-    "dt_fim": "Previsão do fim da concessão",
+    "previsao_dt_fim": "Previsão do fim da concessão",
+    "ds_referencias": "Referências",
     "dt_leilao": "Previsão de leilão",
     "vl_prazo_anos": "Prazo (anos)",
     "nm_empresa": "Empresa",
@@ -139,7 +140,7 @@ def _load_data(gpkg_path: str, mtime_ns: int, file_size: int) -> gpd.GeoDataFram
 
     gdf = drop_missing_contract_ids(gdf)
 
-    date_cols = ["dt_assinatura", "dt_inicio", "dt_fim", "dt_leilao"]
+    date_cols = ["dt_assinatura", "dt_inicio", "previsao_dt_fim", "dt_leilao"]
     for c in date_cols:
         gdf[c] = pd.to_datetime(gdf[c], errors="coerce")
 
@@ -232,8 +233,8 @@ def data_quality_report(gdf: gpd.GeoDataFrame) -> pd.DataFrame:
     invalid_dates = int(
         (
             gdf["dt_inicio"].notna()
-            & gdf["dt_fim"].notna()
-            & (gdf["dt_inicio"] > gdf["dt_fim"])
+            & gdf["previsao_dt_fim"].notna()
+            & (gdf["dt_inicio"] > gdf["previsao_dt_fim"])
         ).sum()
     )
     negative_extent = int((pd.to_numeric(gdf["vl_extensa"], errors="coerce") < 0).sum())
@@ -313,8 +314,8 @@ def _derive_status(row: pd.Series) -> str:
     if "processo" in fase:
         return "Em processo"
     hoje = pd.Timestamp.today().normalize()
-    if pd.notna(row["dt_fim"]):
-        return "Concessão ativa" if row["dt_fim"] >= hoje else "Encerrado"
+    if pd.notna(row["previsao_dt_fim"]):
+        return "Concessão ativa" if row["previsao_dt_fim"] >= hoje else "Encerrado"
     if pd.notna(row["dt_inicio"]):
         return "Concessão ativa"
     return "Sem informação"
@@ -368,7 +369,7 @@ def apply_filters(
     if empresas:
         out = out[out["nm_empresa"].isin(empresas)]
     if anos_venc:
-        out = out[out["dt_fim"].dt.year.isin(anos_venc)]
+        out = out[out["previsao_dt_fim"].dt.year.isin(anos_venc)]
     if search_text:
         t = search_text.strip().casefold()
         out = out[out["pesquisa"].str.contains(t, regex=False)]
