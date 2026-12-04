@@ -740,6 +740,23 @@ def clear_filter_keys(keys: list[str]) -> None:
         st.session_state.pop(key, None)
 
 
+def clear_all_filters() -> None:
+    """Limpa o estado dos widgets e os parâmetros do link compartilhado."""
+    clear_filter_keys(
+        [
+            "f_uf",
+            "f_br",
+            "f_fase",
+            "f_status",
+            "f_concessao",
+            "f_empresa",
+            "f_ano",
+            "f_search",
+        ]
+    )
+    st.query_params.clear()
+
+
 def query_default(key: str, parameter: str, options: list, cast=str) -> list | None:
     """Lê seleções iniciais da URL sem sobrescrever o estado da sessão."""
     if key in st.session_state or st.session_state.get("_filters_initialized"):
@@ -914,20 +931,11 @@ def sidebar_filters(df):
             ufs, brs, fases, statuses, concessions, empresas, anos, search
         )
         st.sidebar.success("A URL foi atualizada e já pode ser copiada.")
-    if st.sidebar.button("Limpar filtros", width="stretch"):
-        for key in [
-            "f_uf",
-            "f_br",
-            "f_fase",
-            "f_status",
-            "f_concessao",
-            "f_empresa",
-            "f_ano",
-            "f_search",
-        ]:
-            st.session_state.pop(key, None)
-        st.query_params.clear()
-        st.rerun()
+    st.sidebar.button(
+        "Limpar filtros",
+        width="stretch",
+        on_click=clear_all_filters,
+    )
     st.session_state["_filters_initialized"] = True
     return ufs, brs, fases, statuses, concessions, empresas, anos, search
 

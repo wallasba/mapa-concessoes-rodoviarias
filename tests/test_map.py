@@ -184,3 +184,22 @@ def test_changing_status_clears_later_filter_selections(monkeypatch):
     assert not any(key in state for key in ("f_fase", "f_concessao", "f_empresa", "f_ano"))
 
 
+def test_clear_all_filters_resets_search_widgets_and_shared_query(monkeypatch):
+    state = {
+        "f_search": "rodovia",
+        "f_uf": ["DF"],
+        "f_status": ["Concessão ativa"],
+    }
+    query_params = {"busca": "rodovia", "uf": '["DF"]'}
+    monkeypatch.setattr(
+        app,
+        "st",
+        SimpleNamespace(session_state=state, query_params=query_params),
+    )
+
+    app.clear_all_filters()
+
+    assert not any(key.startswith("f_") for key in state)
+    assert query_params == {}
+
+
