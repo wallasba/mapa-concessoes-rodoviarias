@@ -1,15 +1,22 @@
 import json
 from io import BytesIO
+from types import SimpleNamespace
 from zipfile import ZipFile
 
 import pandas as pd
 
+import app
 import data_loader
 from app import (
     FASE_EXPLANATIONS,
+    LEILAO_EXPLANATIONS,
+    STATUS_EXPLANATIONS,
     build_map_html,
+    default_status_selection,
     export_metadata,
     map_geojson,
+    publish_filter_query,
+    query_default,
     serialize_csv_package,
     valid_map_rows,
 )
@@ -23,6 +30,7 @@ def test_map_html_contains_leaflet_and_overlap_selector():
     assert "leaflet" in html.casefold()
     assert "indexedLayers" in html
     assert "map.on(\"click\", showFeatures)" in html
+    assert "Previsão do fim da concessão" in html
 
 
 def test_map_geojson_uses_only_expected_properties():
@@ -53,9 +61,46 @@ def test_csv_export_is_independent_of_xlsx_and_hides_contract_extent(monkeypatch
 
 
 def test_every_normalized_phase_has_a_plain_language_explanation():
-    from data_loader import FASE_COLORS
+    from data_loader import FASE_COLORS, LEILAO_COLORS, STATUS_ORDER
 
     assert set(FASE_COLORS) == set(FASE_EXPLANATIONS)
     assert all(len(text) > 20 for text in FASE_EXPLANATIONS.values())
+    assert set(STATUS_ORDER) == set(STATUS_EXPLANATIONS)
+    assert set(LEILAO_COLORS) == set(LEILAO_EXPLANATIONS)
+    assert all(len(text) > 20 for text in STATUS_EXPLANATIONS.values())
+    assert all(len(text) > 20 for text in LEILAO_EXPLANATIONS.values())
+    assert "previsão" in STATUS_EXPLANATIONS["Encerrado"]
+
+
+def test_active_status_is_default_only_when_url_has_no_status(monkeypatch):
+    fake_streamlit = SimpleNamespace(session_state={}, query_params={})
+    monkeypatch.setattr(app, "st", fake_streamlit)
+    options = ["Concessão ativa", "Encerrado"]
+
+    requested = query_default("f_status", "status", options)
+    assert requested is None
+    assert default_status_selection(options, requested) == ["Concessão ativa"]
+    assert default_status_selection(options, ["Encerrado"]) == ["Encerrado"]
+    assert default_status_selection(options, []) == []
+    assert default_status_selection(["Em processo"], None) == []
+
+    fake_streamlit.query_params["status"] = '["Encerrado"]'
+    requested = query_default("f_status", "status", options)
+    assert default_status_selection(options, requested) == ["Encerrado"]
+    fake_streamlit.query_params["status"] = "[]"
+    requested = query_default("f_status", "status", options)
+    assert default_status_selection(options, requested) == []
+
+
+def test_shared_link_preserves_empty_status_selection(monkeypatch):
+    fake_streamlit = SimpleNamespace(
+        session_state={"active_view": "Mapa"}, query_params={"old": "value"}
+    )
+    monkeypatch.setattr(app, "st", fake_streamlit)
+
+    publish_filter_query([], [], [], [], [], [], [], "")
+
+    assert json.loads(fake_streamlit.query_params["status"]) == []
+    assert fake_streamlit.query_params["visao"] == "Mapa"
 
 

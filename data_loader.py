@@ -86,7 +86,7 @@ COLUMN_LABELS = {
     "ds_trecho": "Descrição do trecho",
     "dt_assinatura": "Data de assinatura",
     "dt_inicio": "Início da concessão",
-    "dt_fim": "Fim da concessão",
+    "dt_fim": "Previsão do fim da concessão",
     "dt_leilao": "Previsão de leilão",
     "vl_prazo_anos": "Prazo (anos)",
     "nm_empresa": "Empresa",
@@ -136,6 +136,8 @@ def _load_data(gpkg_path: str, mtime_ns: int, file_size: int) -> gpd.GeoDataFram
             "A base geográfica não contém as colunas obrigatórias: "
             + ", ".join(missing_columns)
         )
+
+    gdf = drop_missing_contract_ids(gdf)
 
     date_cols = ["dt_assinatura", "dt_inicio", "dt_fim", "dt_leilao"]
     for c in date_cols:
@@ -248,7 +250,7 @@ def data_quality_report(gdf: gpd.GeoDataFrame) -> pd.DataFrame:
         ("Registros sem código PNV", missing_code, "Atenção"),
         ("Geometrias ausentes ou vazias", missing_geometry, "Atenção"),
         ("Geometrias inválidas", invalid_geometry, "Crítico"),
-        ("Datas de início posteriores ao fim", invalid_dates, "Crítico"),
+        ("Datas de início posteriores à previsão do fim", invalid_dates, "Crítico"),
         ("Extensões de registro negativas", negative_extent, "Crítico"),
     ]
     return pd.DataFrame(checks, columns=["Verificação", "Ocorrências", "Classificação"])
@@ -294,6 +296,14 @@ def _normalize_fase(fase: object) -> str:
     if "processo" in f:
         return "Processo de concessão"
     return "Concessão"
+
+
+def drop_missing_contract_ids(gdf: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
+    """Remove registros sem identificador de concessão, inclusive zero sentinela."""
+    ids = gdf["id_concessao"]
+    has_value = ids.notna() & ids.astype("string").str.strip().ne("").fillna(False)
+    is_zero = pd.to_numeric(ids, errors="coerce").eq(0).fillna(False)
+    return gdf.loc[has_value & ~is_zero].copy()
 
 
 def _derive_status(row: pd.Series) -> str:

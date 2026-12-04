@@ -56,6 +56,17 @@ FASE_EXPLANATIONS = {
     "Encerrado": "Concessão marcada como encerrada na base. Consulte as datas e o status para entender a situação registrada.",
     "Sem informação": "A base não informa uma fase para este trecho.",
 }
+STATUS_EXPLANATIONS = {
+    "Concessão ativa": "Classificação calculada pelo painel a partir da fase, da data de início e da previsão do fim do contrato informadas na base.",
+    "Em processo": "A fase registrada indica que o trecho está em processo de concessão.",
+    "Encerrado": "A fase informa encerramento ou a previsão registrada para o fim do contrato já passou.",
+    "Sem informação": "A base não tem dados suficientes para atribuir um status.",
+}
+LEILAO_EXPLANATIONS = {
+    "Leilão previsto": "A data de leilão registrada é hoje ou uma data futura.",
+    "Leilão realizado": "A data registrada já passou. Isso reflete a data da base e não confirma, por si só, o resultado oficial do leilão.",
+    "Sem informação": "A base não informa uma data de leilão.",
+}
 
 
 def apply_visual_theme() -> None:
@@ -522,19 +533,55 @@ def sys_fases(df):
     return ordered
 
 
-def render_phase_guide() -> None:
-    with st.sidebar.expander("Entenda as fases", expanded=False):
-        st.caption(
-            "Fase descreve a classificação do trecho na base. Ela não substitui o status "
-            "nem confirma, por si só, se a operação já começou."
-        )
-        for phase in FASE_COLORS:
-            st.markdown(f"**{phase}** — {FASE_EXPLANATIONS[phase]}")
-        st.caption(
-            "Referências: [otimização de contratos](https://www.gov.br/antt/pt-br/cadeia-de-valor-antt/promocao-de-outorga-infraestrutura-rodoviaria-concedida/desenvolver-e-acompanhar-projetos-de-reestruturacao-da-infraestrutura-rodoviaria), "
-            "[alterações contratuais](https://anttlegis.antt.gov.br/action/ActionDatalegis.php?acao=abrirTextoAto&cod_menu=10602&cod_modulo=422&link=S&numeroAto=00006063&orgao=DG%2FANTT%2FMT&seqAto=000&tipo=RES&valorAno=2025) e "
-            "[termo de arrolamento e transferência de bens](https://anttlegis.antt.gov.br/action/TematicaAction.php?acao=abrirVinculos&cod_menu=7220&cod_modulo=392&cotematica=13446506)."
-        )
+def tab_conceitos() -> None:
+    st.markdown(
+        "Definições para interpretar as classificações e métricas do painel. "
+        "Elas explicam os dados exibidos e não substituem contratos ou atos oficiais."
+    )
+
+    st.subheader("Fases")
+    st.caption(
+        "Fase descreve a classificação do trecho na base. Ela não substitui o status "
+        "nem confirma, por si só, se a operação já começou."
+    )
+    phase_columns = st.columns(2)
+    for index, phase in enumerate(FASE_COLORS):
+        with phase_columns[index % 2].container(border=True):
+            st.markdown(f"**{phase}**")
+            st.write(FASE_EXPLANATIONS[phase])
+    st.markdown(
+        "Referências: [otimização de contratos](https://www.gov.br/antt/pt-br/cadeia-de-valor-antt/promocao-de-outorga-infraestrutura-rodoviaria-concedida/desenvolver-e-acompanhar-projetos-de-reestruturacao-da-infraestrutura-rodoviaria), "
+        "[alterações contratuais](https://anttlegis.antt.gov.br/action/ActionDatalegis.php?acao=abrirTextoAto&cod_menu=10602&cod_modulo=422&link=S&numeroAto=00006063&orgao=DG%2FANTT%2FMT&seqAto=000&tipo=RES&valorAno=2025) e "
+        "[termo de arrolamento e transferência de bens](https://anttlegis.antt.gov.br/action/TematicaAction.php?acao=abrirVinculos&cod_menu=7220&cod_modulo=392&cotematica=13446506)."
+    )
+
+    status_col, auction_col = st.columns(2)
+    with status_col:
+        st.subheader("Status")
+        st.caption("Resumo calculado pelo painel a partir da fase e das datas da base.")
+        for label in STATUS_ORDER:
+            st.markdown(f"**{label}** — {STATUS_EXPLANATIONS[label]}")
+    with auction_col:
+        st.subheader("Situação do leilão")
+        st.caption("O painel compara a data registrada com a data atual.")
+        for label in LEILAO_COLORS:
+            st.markdown(f"**{label}** — {LEILAO_EXPLANATIONS[label]}")
+
+    st.subheader("Termos da base")
+    st.markdown(
+        "**SNV — Sistema Nacional de Viação:** sistema que organiza a infraestrutura de transportes do país; a versão do SNV informa a edição do cadastro usada. "
+        "**PNV — Plano Nacional de Viação:** plano instituído por lei que orienta a organização da viação nacional; o código PNV identifica o trecho rodoviário na base. "
+        "Veja a [página de PNV e SNV do DNIT](https://www.gov.br/dnit/pt-br/assuntos/atlas-e-mapas/pnv-e-snv)."
+    )
+    st.markdown(
+        "**Trecho ou segmento:** parte da rodovia representada por um registro e uma geometria na base. "
+        "Vários trechos podem estar associados à mesma concessão."
+    )
+    st.markdown(
+        "**Extensão geométrica SNV:** comprimento geodésico das geometrias dos trechos filtrados. "
+        "Geometrias coincidentes ou sobrepostas são contadas uma única vez no total. "
+        "Nos gráficos por grupo, a união é calculada dentro de cada grupo; por isso, grupos diferentes podem compartilhar trechos."
+    )
 
 
 def tab_estatisticas(df):
@@ -671,7 +718,9 @@ def query_default(key: str, parameter: str, options: list, cast=str) -> list | N
     if key in st.session_state or st.session_state.get("_filters_initialized"):
         return None
     raw = st.query_params.get(parameter)
-    if not raw:
+    if raw is None:
+        return None
+    if raw == "":
         return []
     valid = set(options)
     values = []
@@ -688,6 +737,13 @@ def query_default(key: str, parameter: str, options: list, cast=str) -> list | N
         if value in valid:
             values.append(value)
     return values
+
+
+def default_status_selection(options: list, requested: list | None) -> list:
+    """Usa concessão ativa como padrão somente quando a URL não escolheu status."""
+    if requested is not None:
+        return requested
+    return ["Concessão ativa"] if "Concessão ativa" in options else []
 
 
 def publish_filter_query(
@@ -708,6 +764,9 @@ def publish_filter_query(
         for key, selected in values.items()
         if selected
     }
+    params["status"] = json.dumps(
+        list(statuses), ensure_ascii=False, separators=(",", ":")
+    )
     if search.strip():
         params["busca"] = search.strip()
     if st.session_state.get("active_view"):
@@ -752,13 +811,15 @@ def sidebar_filters(df):
             on_change=clear_filter_keys,
             args=(["f_status", "f_concessao", "f_empresa", "f_ano", "f_search"],),
         )
-        render_phase_guide()
         after_fase = apply_filters(after_location, fases=fases)
         status_options = [s for s in STATUS_ORDER if s in set(after_fase["status"].unique())]
+        status_default = default_status_selection(
+            status_options, query_default("f_status", "status", status_options)
+        )
         statuses = st.multiselect(
             "Status",
             status_options,
-            default=query_default("f_status", "status", status_options),
+            default=status_default,
             placeholder="Todos os status",
             key="f_status",
             on_change=clear_filter_keys,
@@ -791,7 +852,7 @@ def sidebar_filters(df):
     with st.sidebar.expander("Vencimento", expanded=False):
         year_options = sorted(after_empresa["dt_fim"].dropna().dt.year.astype(int).unique().tolist())
         anos = st.multiselect(
-            "Ano de vencimento (dt_fim)",
+            "Ano da previsão do fim da concessão",
             year_options,
             default=query_default("f_ano", "ano", year_options, int),
             placeholder="Todos",
@@ -861,7 +922,7 @@ def main():
         ufs, brs, fases, statuses, concessions, empresas, anos, search,
     )
     kpis(filtered)
-    views = ["Mapa", "Estatísticas", "Dados", "Dicionário"]
+    views = ["Mapa", "Estatísticas", "Dados", "Conceitos", "Dicionário"]
     requested_view = str(st.query_params.get("visao", views[0]))
     default_view = requested_view if requested_view in views else views[0]
     view = st.segmented_control(
@@ -879,6 +940,8 @@ def main():
         tab_estatisticas(filtered)
     elif view == "Dados":
         tab_dados(filtered)
+    elif view == "Conceitos":
+        tab_conceitos()
     elif view == "Dicionário":
         tab_dicionario()
 

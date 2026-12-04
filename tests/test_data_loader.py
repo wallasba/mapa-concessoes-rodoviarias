@@ -10,6 +10,7 @@ import data_loader
 from data_loader import (
     apply_filters,
     data_quality_report,
+    drop_missing_contract_ids,
     distinct_contracts,
     formatted_table,
     snv_extent_km,
@@ -81,6 +82,16 @@ def test_uf_filter_returns_all_matching_features():
     filtered = apply_filters(sample_data(), ufs=["DF"])
     assert len(filtered) == 2
     assert set(filtered["sg_uf_concessoes"]) == {"DF"}
+
+
+def test_drop_missing_contract_ids_removes_blank_and_zero_ids():
+    data = sample_data().iloc[[0, 1, 2, 0]].reset_index(drop=True)
+    data["id_concessao"] = pd.Series([1, None, "   ", 0], index=data.index, dtype=object)
+
+    filtered = drop_missing_contract_ids(data)
+
+    assert len(filtered) == 1
+    assert filtered["id_concessao"].tolist() == [1]
 
 
 def test_filtering_does_not_limit_records_by_snv_segment_length():

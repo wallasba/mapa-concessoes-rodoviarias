@@ -10,7 +10,7 @@ Painel Streamlit para exploração da base georreferenciada de concessões rodov
 - seleção de múltiplas feições coincidentes no mesmo ponto;
 - filtros em cascata por UF contratual, BR, fase, status e concessão;
 - indicadores e estatísticas de extensão calculados pela união das geometrias SNV;
-- tabela de dados independente da planilha e dicionário com explicações acessíveis das fases;
+- tabela de dados independente da planilha, aba de conceitos em linguagem simples e dicionário técnico dos campos;
 - exportação ZIP com CSV e metadados, GeoJSON com metadados e mapa HTML portátil;
 - filtros compartilháveis pela URL;
 - execução automatizada de testes no GitHub Actions.
