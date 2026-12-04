@@ -1,4 +1,5 @@
 import json
+from contextlib import nullcontext
 from io import BytesIO
 from types import SimpleNamespace
 from zipfile import ZipFile
@@ -117,5 +118,69 @@ def test_shared_link_preserves_empty_status_selection(monkeypatch):
 
     assert json.loads(fake_streamlit.query_params["status"]) == []
     assert fake_streamlit.query_params["visao"] == "Mapa"
+
+
+def test_sidebar_filters_cascade_in_display_order(monkeypatch):
+    state = {}
+    query_params = {}
+    rendered = []
+    search_text = "001"
+
+    class FakeSidebar:
+        def header(self, *_args, **_kwargs):
+            pass
+
+        def text_input(self, _label, value="", key=None, **_kwargs):
+            state[key] = search_text or value
+            rendered.append((key, None))
+            return state[key]
+
+        def expander(self, *_args, **_kwargs):
+            return nullcontext()
+
+        def button(self, *_args, **_kwargs):
+            return False
+
+        def success(self, *_args, **_kwargs):
+            pass
+
+    fake_streamlit = SimpleNamespace(
+        session_state=state,
+        query_params=query_params,
+        sidebar=FakeSidebar(),
+        multiselect=lambda label, options, default=None, key=None, **_kwargs: (
+            rendered.append((key, list(options)))
+            or state.setdefault(key, list(default or []))
+        ),
+    )
+    monkeypatch.setattr(app, "st", fake_streamlit)
+
+    app.sidebar_filters(sample_data())
+
+    labels = [key for key, _options in rendered]
+    assert labels.index("f_search") < labels.index("f_uf")
+    assert labels.index("f_status") < labels.index("f_fase")
+    options = dict(rendered)
+    assert options["f_uf"] == ["DF"]
+    assert options["f_status"] == ["Concessão ativa"]
+    assert options["f_fase"] == ["Concessão"]
+
+
+def test_changing_status_clears_later_filter_selections(monkeypatch):
+    state = {
+        "f_search": "001",
+        "f_status": ["Concessão ativa"],
+        "f_fase": ["Concessão"],
+        "f_concessao": ["A"],
+        "f_empresa": ["Empresa A"],
+        "f_ano": [2030],
+    }
+    monkeypatch.setattr(app, "st", SimpleNamespace(session_state=state))
+
+    app.clear_filter_keys(["f_fase", "f_concessao", "f_empresa", "f_ano"])
+
+    assert state["f_search"] == "001"
+    assert state["f_status"] == ["Concessão ativa"]
+    assert not any(key in state for key in ("f_fase", "f_concessao", "f_empresa", "f_ano"))
 
 

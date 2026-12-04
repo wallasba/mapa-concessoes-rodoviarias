@@ -802,10 +802,28 @@ def publish_filter_query(
     st.query_params.update(params)
 
 
+def available_filter_options(df, column: str, order=None) -> list:
+    """Retorna opções presentes no recorte atual, respeitando a ordem preferida."""
+    present = set(df[column].dropna().unique())
+    if order is not None:
+        return [value for value in order if value in present]
+    return sorted(present)
+
+
 def sidebar_filters(df):
     st.sidebar.header("🛣️ Filtros")
+    search_default = "" if "f_search" in st.session_state else str(st.query_params.get("busca", ""))
+    search = st.sidebar.text_input(
+        "🔎 Buscar (BR, trecho, local, código)",
+        value=search_default,
+        key="f_search",
+        on_change=clear_filter_keys,
+        args=(["f_uf", "f_br", "f_status", "f_fase", "f_concessao", "f_empresa", "f_ano"],),
+    )
+    after_search = apply_filters(df, search_text=search.strip() or None)
+
     with st.sidebar.expander("Localização", expanded=True):
-        uf_options = sorted(df["sg_uf_concessoes"].dropna().unique())
+        uf_options = available_filter_options(after_search, "sg_uf_concessoes")
         ufs = st.multiselect(
             "UF da concessão",
             uf_options,
@@ -813,10 +831,10 @@ def sidebar_filters(df):
             placeholder="Todas as UFs de concessão",
             key="f_uf",
             on_change=clear_filter_keys,
-            args=(["f_br", "f_fase", "f_status", "f_concessao", "f_empresa", "f_ano", "f_search"],),
+            args=(["f_br", "f_status", "f_fase", "f_concessao", "f_empresa", "f_ano"],),
         )
-        after_uf = apply_filters(df, ufs=ufs)
-        br_options = sorted({str(x) for x in after_uf["vl_br"].dropna().unique()})
+        after_uf = apply_filters(after_search, ufs=ufs)
+        br_options = sorted({str(value) for value in after_uf["vl_br"].dropna().unique()})
         brs = st.multiselect(
             "Rodovias (BR)",
             br_options,
@@ -824,22 +842,12 @@ def sidebar_filters(df):
             placeholder="Todas as BRs",
             key="f_br",
             on_change=clear_filter_keys,
-            args=(["f_fase", "f_status", "f_concessao", "f_empresa", "f_ano", "f_search"],),
+            args=(["f_status", "f_fase", "f_concessao", "f_empresa", "f_ano"],),
         )
     after_location = apply_filters(after_uf, brs=brs)
+
     with st.sidebar.expander("Situação", expanded=True):
-        fase_options = [f for f in FASE_COLORS if f in set(after_location["fase_rotulo"].unique())]
-        fases = st.multiselect(
-            "Fase",
-            fase_options,
-            default=query_default("f_fase", "fase", fase_options),
-            placeholder="Todas as fases",
-            key="f_fase",
-            on_change=clear_filter_keys,
-            args=(["f_status", "f_concessao", "f_empresa", "f_ano", "f_search"],),
-        )
-        after_fase = apply_filters(after_location, fases=fases)
-        status_options = [s for s in STATUS_ORDER if s in set(after_fase["status"].unique())]
+        status_options = available_filter_options(after_location, "status", STATUS_ORDER)
         status_default = default_status_selection(
             status_options, query_default("f_status", "status", status_options)
         )
@@ -850,11 +858,23 @@ def sidebar_filters(df):
             placeholder="Todos os status",
             key="f_status",
             on_change=clear_filter_keys,
-            args=(["f_concessao", "f_empresa", "f_ano", "f_search"],),
+            args=(["f_fase", "f_concessao", "f_empresa", "f_ano"],),
         )
-    after_situacao = apply_filters(after_fase, statuses=statuses)
+        after_status = apply_filters(after_location, statuses=statuses)
+        fase_options = available_filter_options(after_status, "fase_rotulo", FASE_COLORS)
+        fases = st.multiselect(
+            "Fase",
+            fase_options,
+            default=query_default("f_fase", "fase", fase_options),
+            placeholder="Todas as fases",
+            key="f_fase",
+            on_change=clear_filter_keys,
+            args=(["f_concessao", "f_empresa", "f_ano"],),
+        )
+    after_situacao = apply_filters(after_status, fases=fases)
+
     with st.sidebar.expander("Concessão", expanded=False):
-        concession_options = sorted(after_situacao["nm_fantasia"].dropna().unique())
+        concession_options = available_filter_options(after_situacao, "nm_fantasia")
         concessions = st.multiselect(
             "Concessionária",
             concession_options,
@@ -862,10 +882,10 @@ def sidebar_filters(df):
             placeholder="Todas",
             key="f_concessao",
             on_change=clear_filter_keys,
-            args=(["f_empresa", "f_ano", "f_search"],),
+            args=(["f_empresa", "f_ano"],),
         )
         after_concessao = apply_filters(after_situacao, concessions=concessions)
-        company_options = sorted(after_concessao["nm_empresa"].dropna().unique())
+        company_options = available_filter_options(after_concessao, "nm_empresa")
         empresas = st.multiselect(
             "Empresa (razão social)",
             company_options,
@@ -873,11 +893,14 @@ def sidebar_filters(df):
             placeholder="Todas",
             key="f_empresa",
             on_change=clear_filter_keys,
-            args=(["f_ano", "f_search"],),
+            args=(["f_ano"],),
         )
     after_empresa = apply_filters(after_concessao, empresas=empresas)
+
     with st.sidebar.expander("Vencimento", expanded=False):
-        year_options = sorted(after_empresa["previsao_dt_fim"].dropna().dt.year.astype(int).unique().tolist())
+        year_options = sorted(
+            after_empresa["previsao_dt_fim"].dropna().dt.year.astype(int).unique().tolist()
+        )
         anos = st.multiselect(
             "Ano da previsão do fim da concessão",
             year_options,
@@ -885,10 +908,7 @@ def sidebar_filters(df):
             placeholder="Todos",
             key="f_ano",
         )
-    search_default = "" if "f_search" in st.session_state else str(st.query_params.get("busca", ""))
-    search = st.sidebar.text_input(
-        "🔎 Buscar (BR, trecho, local, código)", value=search_default, key="f_search"
-    )
+
     if st.sidebar.button("🔗 Gerar link desta seleção", width="stretch"):
         publish_filter_query(
             ufs, brs, fases, statuses, concessions, empresas, anos, search
