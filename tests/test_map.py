@@ -16,6 +16,7 @@ from app import (
     default_status_selection,
     export_metadata,
     map_geojson,
+    map_needs_refresh,
     publish_filter_query,
     query_default,
     serialize_csv_package,
@@ -33,6 +34,9 @@ def test_map_html_contains_leaflet_and_overlap_selector():
     assert "leaflet" in html.casefold()
     assert "indexedLayers" in html
     assert "map.on(\"click\", showFeatures)" in html
+    assert "L.Tooltip" not in html
+    assert "bindTooltip" not in html
+    assert "GeoJsonTooltip" not in html
     assert "Previsão do fim da concessão" in html
     assert "ds_referencias" in html
     assert "Referências" in html
@@ -97,6 +101,15 @@ def test_map_geojson_formats_all_seven_dates_for_the_new_schema():
     assert properties["dt_fim_aditivo_previsto"] == "06/05/2032"
     assert properties["dt_leilao"] == "07/06/2018"
     assert "previsao_dt_fim" not in properties
+
+
+def test_map_refreshes_only_when_filter_or_basemap_signature_changes():
+    current = (app.MAP_RENDER_VERSION, "Sem mapa-base (mais leve)", (0, 2))
+
+    assert not map_needs_refresh(current, current)
+    assert map_needs_refresh(current, (app.MAP_RENDER_VERSION, "Sem mapa-base (mais leve)", (0,)))
+    assert map_needs_refresh(current, (app.MAP_RENDER_VERSION, "OpenStreetMap (raster)", (0, 2)))
+    assert map_needs_refresh(current, (app.MAP_RENDER_VERSION + 1, "Sem mapa-base (mais leve)", (0, 2)))
 
 
 def test_export_metadata_contains_only_geometry_extent():

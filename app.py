@@ -335,28 +335,12 @@ def build_map_html(gdf_data: gpd.GeoDataFrame, basemap_key: str) -> str:
         }
 
     available_fields = set(map_attribute_fields(gdf_data))
-    tooltip_fields = [
-        field for field in (
-            "vl_br",
-            "nm_fantasia",
-            "ds_trecho",
-            "fase_rotulo",
-            *MAP_DATE_PROPERTIES,
-            "ds_referencias",
-        )
-        if field in available_fields
-    ]
     popup_fields = [field for field in MAP_PROPERTIES if field in available_fields]
     aliases = {field: COLUMN_LABELS.get(field, field) + ": " for field in popup_fields}
     geojson_layer = folium.GeoJson(
         map_geojson(gdf_data),
         name="Trechos de concessão",
         style_function=style_fn,
-        tooltip=folium.GeoJsonTooltip(
-            fields=tooltip_fields,
-            aliases=[aliases[field] for field in tooltip_fields],
-            sticky=False,
-        ),
         smooth_factor=1.5,
     ).add_to(m)
     add_overlap_selector(m, geojson_layer, popup_fields, aliases)
@@ -366,6 +350,11 @@ def build_map_html(gdf_data: gpd.GeoDataFrame, basemap_key: str) -> str:
 def map_signature(df: pd.DataFrame, basemap_key: str | None = None) -> tuple:
     """Identifica a seleção sem serializar a geometria completa na sessão."""
     return MAP_RENDER_VERSION, basemap_key, tuple(df.index.tolist())
+
+
+def map_needs_refresh(current_signature: tuple | None, signature: tuple) -> bool:
+    """Indica se filtros, mapa-base ou versão do mapa mudaram."""
+    return current_signature != signature
 
 
 def build_portable_map_html(gdf_data: gpd.GeoDataFrame) -> str:
@@ -528,19 +517,11 @@ def tab_mapa(df, basemap_key: str):
     )
     signature = map_signature(map_rows, basemap_key)
     current_signature = st.session_state.get("map_signature")
-    refresh = st.button("Atualizar mapa com os filtros atuais", type="primary", key="map_refresh")
-    render_version_changed = (
-        current_signature is not None
-        and current_signature[0] != MAP_RENDER_VERSION
-    )
-    if current_signature is None or refresh or render_version_changed:
+    if map_needs_refresh(current_signature, signature):
         with st.spinner("Preparando mapa interativo..."):
             st.session_state["map_html"] = build_map_html(map_rows, basemap_key)
             st.session_state["map_signature"] = signature
         current_signature = signature
-    if current_signature != signature:
-        st.info("Os filtros foram alterados. Clique em “Atualizar mapa com os filtros atuais”.")
-        return
 
     map_html = st.session_state["map_html"]
     # A API moderna recebe o HTML diretamente, sem data URL e sem depender do
