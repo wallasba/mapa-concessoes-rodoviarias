@@ -80,6 +80,40 @@ def apply_visual_theme() -> None:
             background: #151c24; border: 1px solid #303944;
             border-radius: 12px; padding: .85rem 1rem;
         }
+        .filter-chip-empty {
+            padding: .4rem .7rem; border-radius: 999px;
+            border: 1px solid #475569; background: #202a35;
+            color: #cbd5e1; font-size: .88rem;
+        }
+        .st-key-active-filter-chip-list [data-testid="stButton"] > button {
+            width: auto; min-height: 1.6rem; justify-content: flex-start;
+            padding: 0 .15rem; border: 0; border-radius: .25rem;
+            background: transparent; color: var(--primary-color, #60a5fa);
+            font-size: .84rem; white-space: normal; line-height: 1.15;
+        }
+        .st-key-active-filter-chip-list [data-testid="stButton"] > button:hover {
+            background: transparent; color: #bfdbfe; text-decoration: underline;
+        }
+        .st-key-active-filter-chip-list [data-testid="stButton"] > button:focus-visible {
+            outline: 2px solid #93c5fd; outline-offset: 2px;
+        }
+        .st-key-active-filter-summary {
+            font-family: Arial, sans-serif;
+            margin: 0 0 .35rem;
+        }
+        .st-key-active-filter-summary [data-testid="stVerticalBlock"] {
+            gap: .3rem;
+        }
+        .st-key-active-filter-summary [data-testid="stMarkdownContainer"],
+        .st-key-active-filter-summary [data-testid="stButton"] > button {
+            font-family: Arial, sans-serif;
+        }
+        .st-key-active-filter-summary [data-testid="stMarkdownContainer"] p {
+            margin: 0; font-size: .88rem; line-height: 1.25;
+        }
+        .st-key-active-filter-chip-list [data-testid="stVerticalBlock"] {
+            gap: .2rem;
+        }
         @media (max-width: 768px) {
             .block-container { padding: 1rem 1rem 2rem; }
         }
@@ -460,26 +494,58 @@ def legend_html(items: list, colors: dict) -> str:
 
 
 def render_filter_summary(
-    ufs, brs, fases, statuses, concessions, empresas, years, search
+    ufs, brs, fases, statuses, concessions, empresas, years, search, result_count
 ):
-    active = []
-    for label, values in (
-        ("UF", ufs),
-        ("BR", brs),
-        ("Fase", fases),
-        ("Status", statuses),
-        ("Concessionária", concessions),
-        ("Empresa", empresas),
-        ("Vencimento", years),
-    ):
-        if values:
-            active.append(f"{label}: {', '.join(map(str, values))}")
+    selections = (
+        ("UF", "f_uf", ufs),
+        ("BR", "f_br", brs),
+        ("Fase", "f_fase", fases),
+        ("Status", "f_status", statuses),
+        ("Concession\u00e1ria", "f_concessao", concessions),
+        ("Empresa", "f_empresa", empresas),
+        ("Vencimento", "f_ano", years),
+    )
+    active_chips = [
+        (label, key, value)
+        for label, key, values in selections
+        for value in values
+    ]
     if search.strip():
-        active.append(f"Busca: {search.strip()}")
+        active_chips.append(("Busca", "f_search", search.strip()))
 
-    with st.container(border=True):
-        st.caption("Filtros ativos")
-        st.write("  ·  ".join(active) if active else "Todos os registros da base")
+    with st.container(key="active-filter-summary"):
+        summary, actions = st.columns([4, 1], vertical_alignment="center")
+        with summary:
+            st.markdown(
+                f"**Filtros ativos ({len(active_chips)})**  "
+                f"{result_count:,} trechos encontrados"
+            )
+        if active_chips:
+            with actions:
+                st.button(
+                    "Limpar tudo",
+                    key="clear_active_filters",
+                    on_click=clear_all_filters,
+                    width="stretch",
+                )
+            with st.container(key="active-filter-chip-list"):
+                for start in range(0, len(active_chips), 4):
+                    chip_row = active_chips[start : start + 4]
+                    columns = st.columns(len(chip_row))
+                    for index, (column, (label, key, value)) in enumerate(zip(columns, chip_row)):
+                        with column:
+                            st.button(
+                                f"{label}: {value}  \u00d7",
+                                key=f"remove_active_{key}_{start + index}",
+                                help="Remover esta sele\u00e7\u00e3o",
+                                on_click=remove_active_filter,
+                                args=(key, value),
+                            )
+        else:
+            st.markdown(
+                '<span class="filter-chip-empty">Todos os registros da base</span>',
+                unsafe_allow_html=True,
+            )
 
 
 def kpis(df):
@@ -513,7 +579,7 @@ def tab_mapa(df, basemap_key: str):
     fase_order = sys_fases(map_rows)
     st.markdown(
         f"**{len(map_rows):,} trechos** em mapa interativo. Arraste, amplie, clique em um segmento "
-        f"para os atributos e passe o mouse para um resumo.",
+        f"para consultar os atributos.",
     )
     signature = map_signature(map_rows, basemap_key)
     current_signature = st.session_state.get("map_signature")
@@ -740,20 +806,41 @@ def clear_filter_keys(keys: list[str]) -> None:
         st.session_state.pop(key, None)
 
 
+def remove_active_filter(key: str, value) -> None:
+    """Remove uma seleção individual acionada na faixa de filtros ativos."""
+    if key == "f_search":
+        st.session_state[key] = ""
+        return
+    selected = st.session_state.get(key, [])
+    if not isinstance(selected, (list, tuple, set)):
+        selected = [selected]
+    st.session_state[key] = [item for item in selected if item != value]
+
+
+def prune_filter_selection(key: str, options: list) -> None:
+    """Mantém somente seleções ainda disponíveis após filtros anteriores."""
+    if key not in st.session_state:
+        return
+    selected = st.session_state[key]
+    if not isinstance(selected, (list, tuple, set)):
+        selected = [selected]
+    valid = set(options)
+    st.session_state[key] = [value for value in selected if value in valid]
+
+
 def clear_all_filters() -> None:
     """Limpa o estado dos widgets e os parâmetros do link compartilhado."""
-    clear_filter_keys(
-        [
-            "f_uf",
-            "f_br",
-            "f_fase",
-            "f_status",
-            "f_concessao",
-            "f_empresa",
-            "f_ano",
-            "f_search",
-        ]
-    )
+    for key in (
+        "f_uf",
+        "f_br",
+        "f_fase",
+        "f_status",
+        "f_concessao",
+        "f_empresa",
+        "f_ano",
+    ):
+        st.session_state[key] = []
+    st.session_state["f_search"] = ""
     st.query_params.clear()
 
 
@@ -841,6 +928,7 @@ def sidebar_filters(df):
 
     with st.sidebar.expander("Localização", expanded=True):
         uf_options = available_filter_options(after_search, "sg_uf_concessoes")
+        prune_filter_selection("f_uf", uf_options)
         ufs = st.multiselect(
             "UF da concessão",
             uf_options,
@@ -852,6 +940,7 @@ def sidebar_filters(df):
         )
         after_uf = apply_filters(after_search, ufs=ufs)
         br_options = sorted({str(value) for value in after_uf["vl_br"].dropna().unique()})
+        prune_filter_selection("f_br", br_options)
         brs = st.multiselect(
             "Rodovias (BR)",
             br_options,
@@ -865,8 +954,13 @@ def sidebar_filters(df):
 
     with st.sidebar.expander("Situação", expanded=True):
         status_options = available_filter_options(after_location, "status", STATUS_ORDER)
-        status_default = default_status_selection(
-            status_options, query_default("f_status", "status", status_options)
+        prune_filter_selection("f_status", status_options)
+        status_default = (
+            st.session_state["f_status"]
+            if "f_status" in st.session_state
+            else default_status_selection(
+                status_options, query_default("f_status", "status", status_options)
+            )
         )
         statuses = st.multiselect(
             "Status",
@@ -879,6 +973,7 @@ def sidebar_filters(df):
         )
         after_status = apply_filters(after_location, statuses=statuses)
         fase_options = available_filter_options(after_status, "fase_rotulo", FASE_COLORS)
+        prune_filter_selection("f_fase", fase_options)
         fases = st.multiselect(
             "Fase",
             fase_options,
@@ -892,6 +987,7 @@ def sidebar_filters(df):
 
     with st.sidebar.expander("Concessão", expanded=False):
         concession_options = available_filter_options(after_situacao, "nm_fantasia")
+        prune_filter_selection("f_concessao", concession_options)
         concessions = st.multiselect(
             "Concessionária",
             concession_options,
@@ -903,6 +999,7 @@ def sidebar_filters(df):
         )
         after_concessao = apply_filters(after_situacao, concessions=concessions)
         company_options = available_filter_options(after_concessao, "nm_empresa")
+        prune_filter_selection("f_empresa", company_options)
         empresas = st.multiselect(
             "Empresa (razão social)",
             company_options,
@@ -918,6 +1015,7 @@ def sidebar_filters(df):
         year_options = sorted(
             after_empresa["previsao_dt_fim"].dropna().dt.year.astype(int).unique().tolist()
         )
+        prune_filter_selection("f_ano", year_options)
         anos = st.multiselect(
             "Ano da previsão do fim da concessão",
             year_options,
@@ -933,6 +1031,7 @@ def sidebar_filters(df):
         st.sidebar.success("A URL foi atualizada e já pode ser copiada.")
     st.sidebar.button(
         "Limpar filtros",
+        key="clear_sidebar_filters",
         width="stretch",
         on_click=clear_all_filters,
     )
@@ -973,10 +1072,6 @@ def main():
         empresas=empresas,
     )
 
-    render_filter_summary(
-        ufs, brs, fases, statuses, concessions, empresas, anos, search,
-    )
-    kpis(filtered)
     views = ["Mapa", "Estatísticas", "Dados", "Conceitos", "Dicionário"]
     requested_view = str(st.query_params.get("visao", views[0]))
     default_view = requested_view if requested_view in views else views[0]
@@ -989,15 +1084,23 @@ def main():
         width="stretch",
     )
 
+    render_filter_summary(
+        ufs, brs, fases, statuses, concessions, empresas, anos, search, len(filtered),
+    )
     if view == "Mapa":
         tab_mapa(filtered, basemap_key)
+        kpis(filtered)
     elif view == "Estatísticas":
+        kpis(filtered)
         tab_estatisticas(filtered)
     elif view == "Dados":
+        kpis(filtered)
         tab_dados(filtered)
     elif view == "Conceitos":
+        kpis(filtered)
         tab_conceitos()
     elif view == "Dicionário":
+        kpis(filtered)
         tab_dicionario()
 
 
