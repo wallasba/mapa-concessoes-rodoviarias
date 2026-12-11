@@ -67,9 +67,13 @@ REQUIRED_COLUMNS = {
     "sg_uf_concessoes",
     "ds_fase",
     "dt_inicio",
-    "previsao_dt_fim",
     "geometry",
 }
+END_DATE_COLUMNS = ("dt_fim_aditivo_previsto", "dt_fim_original_previsto", "previsao_dt_fim")
+DATE_COLUMNS = (
+    "dt_assinatura", "dt_assinatura_aditivo", "dt_inicio", "dt_inicio_aditivo",
+    "dt_fim_original_previsto", "dt_fim_aditivo_previsto", "previsao_dt_fim", "dt_leilao",
+)
 
 COLUMN_LABELS = {
     "vl_codigo": "Código (PNV)",
@@ -85,7 +89,11 @@ COLUMN_LABELS = {
     "nm_popular": "Nome popular",
     "ds_trecho": "Descrição do trecho",
     "dt_assinatura": "Data de assinatura",
-    "dt_inicio": "Início da concessão",
+    "dt_assinatura_aditivo": "Data de assinatura do aditivo",
+    "dt_inicio": "Inicio da concessao",
+    "dt_inicio_aditivo": "Início do aditivo",
+    "dt_fim_original_previsto": "Previsão do fim original da concessão",
+    "dt_fim_aditivo_previsto": "Previsão do fim com aditivo",
     "previsao_dt_fim": "Previsão do fim da concessão",
     "ds_referencias": "Referências",
     "dt_leilao": "Previsão de leilão",
@@ -132,6 +140,8 @@ def _load_data(gpkg_path: str, mtime_ns: int, file_size: int) -> gpd.GeoDataFram
     gdf = gpd.read_file(gpkg_path)
 
     missing_columns = sorted(REQUIRED_COLUMNS.difference(gdf.columns))
+    if not any(column in gdf.columns for column in END_DATE_COLUMNS):
+        missing_columns.append("dt_fim_original_previsto ou dt_fim_aditivo_previsto (ou previsao_dt_fim)")
     if missing_columns:
         raise ValueError(
             "A base geográfica não contém as colunas obrigatórias: "
@@ -140,17 +150,30 @@ def _load_data(gpkg_path: str, mtime_ns: int, file_size: int) -> gpd.GeoDataFram
 
     gdf = drop_missing_contract_ids(gdf)
 
-    date_cols = ["dt_assinatura", "dt_inicio", "previsao_dt_fim", "dt_leilao"]
-    for c in date_cols:
-        gdf[c] = pd.to_datetime(gdf[c], errors="coerce")
+    has_new_end_dates = any(
+        column in gdf.columns
+        for column in ("dt_fim_aditivo_previsto", "dt_fim_original_previsto")
+    )
+    for c in DATE_COLUMNS:
+        if c in gdf.columns:
+            gdf[c] = pd.to_datetime(gdf[c], errors="coerce")
+
+    if has_new_end_dates:
+        aditivo = gdf.get("dt_fim_aditivo_previsto", pd.Series(pd.NaT, index=gdf.index))
+        original = gdf.get("dt_fim_original_previsto", pd.Series(pd.NaT, index=gdf.index))
+        legacy = gdf.get("previsao_dt_fim", pd.Series(pd.NaT, index=gdf.index))
+        gdf["previsao_dt_fim"] = aditivo.combine_first(original).combine_first(legacy)
 
     for c in ["vl_km_inic", "vl_km_fina", "vl_extensa"]:
-        gdf[c] = pd.to_numeric(gdf[c], errors="coerce")
-    gdf["vl_prazo_anos"] = pd.to_numeric(gdf["vl_prazo_anos"], errors="coerce")
+        if c in gdf.columns:
+            gdf[c] = pd.to_numeric(gdf[c], errors="coerce")
+    if "vl_prazo_anos" in gdf.columns:
+        gdf["vl_prazo_anos"] = pd.to_numeric(gdf["vl_prazo_anos"], errors="coerce")
 
     gdf["fase_rotulo"] = gdf["ds_fase"].map(_normalize_fase)
     gdf["status"] = gdf.apply(_derive_status, axis=1)
-    gdf["situacao_leilao"] = gdf["dt_leilao"].map(_derive_leilao)
+    leilao_dates = gdf.get("dt_leilao", pd.Series(pd.NaT, index=gdf.index))
+    gdf["situacao_leilao"] = leilao_dates.map(_derive_leilao)
     gdf["pesquisa"] = _build_search_haystack(gdf)
     # A geometria original é preservada. A versão simplificada é preparada uma
     # única vez no cache e é usada somente no mapa leve.

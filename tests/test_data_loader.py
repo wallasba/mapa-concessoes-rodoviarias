@@ -99,6 +99,34 @@ def test_filtering_does_not_limit_records_by_snv_segment_length():
     assert len(apply_filters(data)) == len(data)
 
 
+def test_load_data_normalizes_new_end_dates_and_preserves_both_columns(monkeypatch):
+    data = sample_data().drop(columns="previsao_dt_fim")
+    data["dt_fim_original_previsto"] = pd.to_datetime(
+        ["2030-01-01", "2030-01-01", "2035-01-01"]
+    )
+    data["dt_fim_aditivo_previsto"] = pd.to_datetime(
+        ["2032-01-01", None, None]
+    )
+    monkeypatch.setattr(data_loader.gpd, "read_file", lambda _path: data.copy())
+
+    loaded = data_loader._load_data.__wrapped__("base.gpkg", 1, 1)
+
+    assert loaded["previsao_dt_fim"].tolist() == pd.to_datetime(
+        ["2032-01-01", "2030-01-01", "2035-01-01"]
+    ).tolist()
+    assert "dt_fim_original_previsto" in loaded
+    assert "dt_fim_aditivo_previsto" in loaded
+
+
+def test_load_data_keeps_legacy_end_date_compatibility(monkeypatch):
+    data = sample_data()
+    monkeypatch.setattr(data_loader.gpd, "read_file", lambda _path: data.copy())
+
+    loaded = data_loader._load_data.__wrapped__("base.gpkg", 1, 1)
+
+    assert loaded["previsao_dt_fim"].tolist() == data["previsao_dt_fim"].tolist()
+
+
 def test_search_haystack_includes_road_number():
     data = sample_data()
     data["pesquisa"] = _build_search_haystack(data)

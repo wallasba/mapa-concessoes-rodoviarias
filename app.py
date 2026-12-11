@@ -38,7 +38,7 @@ MAP_WIDTH = 1200
 MAP_HEIGHT = 660
 PORTABLE_MAP_WIDTH = 1200
 PORTABLE_MAP_HEIGHT = 660
-MAP_RENDER_VERSION = 6
+MAP_RENDER_VERSION = 7
 BASEMAPS = {
     "OpenStreetMap (raster)": "OpenStreetMap",
     "Sem mapa-base (mais leve)": None,
@@ -119,26 +119,46 @@ MAP_PROPERTIES = [
     "fase_rotulo",
     "status",
     "dt_assinatura",
+    "dt_assinatura_aditivo",
     "dt_inicio",
+    "dt_inicio_aditivo",
+    "dt_fim_original_previsto",
+    "dt_fim_aditivo_previsto",
     "previsao_dt_fim",
+    "dt_leilao",
     "ds_referencias",
 ]
 MAP_SUPPORT_PROPERTIES = ["ds_referencias_url"]
+MAP_DATE_PROPERTIES = (
+    "dt_assinatura", "dt_assinatura_aditivo", "dt_inicio", "dt_inicio_aditivo",
+    "dt_fim_original_previsto", "dt_fim_aditivo_previsto", "dt_leilao", "previsao_dt_fim",
+)
+
+
+def map_attribute_fields(gdf_data: gpd.GeoDataFrame, include_support: bool = True) -> list[str]:
+    """Return fields available in map GeoJSON properties."""
+    has_new_end_dates = any(
+        column in gdf_data.columns
+        for column in ("dt_fim_original_previsto", "dt_fim_aditivo_previsto")
+    )
+    candidates = MAP_PROPERTIES + (MAP_SUPPORT_PROPERTIES if include_support else [])
+    return [
+        column
+        for column in candidates
+        if column in gdf_data.columns
+        and not (column == "previsao_dt_fim" and has_new_end_dates)
+    ]
 
 
 def map_geojson(gdf_data: gpd.GeoDataFrame) -> dict:
     """Prepara apenas os atributos necessários e a geometria simplificada."""
-    properties = [
-        column
-        for column in (*MAP_PROPERTIES, *MAP_SUPPORT_PROPERTIES)
-        if column in gdf_data.columns
-    ]
+    properties = map_attribute_fields(gdf_data)
     map_data = gpd.GeoDataFrame(
         gdf_data[properties].copy(),
         geometry=gdf_data["geometry_mapa"],
         crs=gdf_data.crs,
     )
-    for column in ("dt_assinatura", "dt_inicio", "previsao_dt_fim"):
+    for column in MAP_DATE_PROPERTIES:
         if column in map_data.columns:
             map_data[column] = pd.to_datetime(map_data[column], errors="coerce").dt.strftime(
                 "%d/%m/%Y"
@@ -314,20 +334,19 @@ def build_map_html(gdf_data: gpd.GeoDataFrame, basemap_key: str) -> str:
             "opacity": 0.85,
         }
 
+    available_fields = set(map_attribute_fields(gdf_data))
     tooltip_fields = [
         field for field in (
             "vl_br",
             "nm_fantasia",
             "ds_trecho",
             "fase_rotulo",
-            "dt_assinatura",
-            "dt_inicio",
-            "previsao_dt_fim",
+            *MAP_DATE_PROPERTIES,
             "ds_referencias",
         )
-        if field in gdf_data.columns
+        if field in available_fields
     ]
-    popup_fields = [field for field in MAP_PROPERTIES if field in gdf_data.columns]
+    popup_fields = [field for field in MAP_PROPERTIES if field in available_fields]
     aliases = {field: COLUMN_LABELS.get(field, field) + ": " for field in popup_fields}
     geojson_layer = folium.GeoJson(
         map_geojson(gdf_data),

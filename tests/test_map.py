@@ -44,6 +44,25 @@ def test_map_html_contains_leaflet_and_overlap_selector():
     assert '["http:", "https:"]' in html
 
 
+def test_map_html_uses_only_geojson_fields_for_new_schema_tooltip_and_popup():
+    data = sample_data()
+    data["dt_fim_original_previsto"] = pd.to_datetime(["2030-01-01"] * 3)
+    data["dt_fim_aditivo_previsto"] = pd.to_datetime([None, "2032-01-01", None])
+    data["previsao_dt_fim"] = data["dt_fim_aditivo_previsto"].combine_first(
+        data["dt_fim_original_previsto"]
+    )
+    data["dt_assinatura_aditivo"] = pd.to_datetime([None, "2021-01-01", None])
+    data["dt_inicio_aditivo"] = pd.to_datetime([None, "2022-01-01", None])
+    data["dt_leilao"] = pd.to_datetime([None, None, "2025-01-01"])
+    data["geometry_mapa"] = data.geometry
+
+    html = build_map_html(valid_map_rows(data), "Sem mapa-base (mais leve)")
+
+    assert '"dt_fim_original_previsto"' in html
+    assert '"dt_fim_aditivo_previsto"' in html
+    assert '"previsao_dt_fim"' not in html
+
+
 def test_map_geojson_uses_only_expected_properties():
     data = sample_data()
     data["ds_referencias"] = ["Referência <A&B>", None, "Fonte C"]
@@ -56,6 +75,28 @@ def test_map_geojson_uses_only_expected_properties():
     assert payload["features"][0]["properties"]["ds_referencias"] == "Referência <A&B>"
     assert payload["features"][1]["properties"]["ds_referencias"] is None
     assert payload["features"][0]["properties"]["ds_referencias_url"] == "https://example.com/ref-a"
+
+
+def test_map_geojson_formats_all_seven_dates_for_the_new_schema():
+    data = sample_data().drop(columns="previsao_dt_fim")
+    data["dt_assinatura"] = pd.to_datetime(["2019-01-02"] * 3)
+    data["dt_assinatura_aditivo"] = pd.to_datetime(["2021-02-03", None, None])
+    data["dt_inicio_aditivo"] = pd.to_datetime(["2022-03-04", None, None])
+    data["dt_fim_original_previsto"] = pd.to_datetime(["2030-01-01"] * 3)
+    data["dt_fim_aditivo_previsto"] = pd.to_datetime(["2032-05-06", None, None])
+    data["dt_leilao"] = pd.to_datetime(["2018-06-07"] * 3)
+    data["geometry_mapa"] = data.geometry
+
+    properties = map_geojson(data)["features"][0]["properties"]
+
+    assert properties["dt_assinatura"] == "02/01/2019"
+    assert properties["dt_assinatura_aditivo"] == "03/02/2021"
+    assert properties["dt_inicio"] == "01/01/2020"
+    assert properties["dt_inicio_aditivo"] == "04/03/2022"
+    assert properties["dt_fim_original_previsto"] == "01/01/2030"
+    assert properties["dt_fim_aditivo_previsto"] == "06/05/2032"
+    assert properties["dt_leilao"] == "07/06/2018"
+    assert "previsao_dt_fim" not in properties
 
 
 def test_export_metadata_contains_only_geometry_extent():
