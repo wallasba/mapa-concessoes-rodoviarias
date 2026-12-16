@@ -80,40 +80,6 @@ def apply_visual_theme() -> None:
             background: #151c24; border: 1px solid #303944;
             border-radius: 12px; padding: .85rem 1rem;
         }
-        .filter-chip-empty {
-            padding: .4rem .7rem; border-radius: 999px;
-            border: 1px solid #475569; background: #202a35;
-            color: #cbd5e1; font-size: .88rem;
-        }
-        .st-key-active-filter-chip-list [data-testid="stButton"] > button {
-            width: auto; min-height: 1.6rem; justify-content: flex-start;
-            padding: 0 .15rem; border: 0; border-radius: .25rem;
-            background: transparent; color: var(--primary-color, #60a5fa);
-            font-size: .84rem; white-space: normal; line-height: 1.15;
-        }
-        .st-key-active-filter-chip-list [data-testid="stButton"] > button:hover {
-            background: transparent; color: #bfdbfe; text-decoration: underline;
-        }
-        .st-key-active-filter-chip-list [data-testid="stButton"] > button:focus-visible {
-            outline: 2px solid #93c5fd; outline-offset: 2px;
-        }
-        .st-key-active-filter-summary {
-            font-family: Arial, sans-serif;
-            margin: 0 0 .35rem;
-        }
-        .st-key-active-filter-summary [data-testid="stVerticalBlock"] {
-            gap: .3rem;
-        }
-        .st-key-active-filter-summary [data-testid="stMarkdownContainer"],
-        .st-key-active-filter-summary [data-testid="stButton"] > button {
-            font-family: Arial, sans-serif;
-        }
-        .st-key-active-filter-summary [data-testid="stMarkdownContainer"] p {
-            margin: 0; font-size: .88rem; line-height: 1.25;
-        }
-        .st-key-active-filter-chip-list [data-testid="stVerticalBlock"] {
-            gap: .2rem;
-        }
         @media (max-width: 768px) {
             .block-container { padding: 1rem 1rem 2rem; }
         }
@@ -493,61 +459,6 @@ def legend_html(items: list, colors: dict) -> str:
     return f'<div style="font-size:12px;color:#cbd5e1;padding:4px 0;">{badges}</div>'
 
 
-def render_filter_summary(
-    ufs, brs, fases, statuses, concessions, empresas, years, search, result_count
-):
-    selections = (
-        ("UF", "f_uf", ufs),
-        ("BR", "f_br", brs),
-        ("Fase", "f_fase", fases),
-        ("Status", "f_status", statuses),
-        ("Concession\u00e1ria", "f_concessao", concessions),
-        ("Empresa", "f_empresa", empresas),
-        ("Vencimento", "f_ano", years),
-    )
-    active_chips = [
-        (label, key, value)
-        for label, key, values in selections
-        for value in values
-    ]
-    if search.strip():
-        active_chips.append(("Busca", "f_search", search.strip()))
-
-    with st.container(key="active-filter-summary"):
-        summary, actions = st.columns([4, 1], vertical_alignment="center")
-        with summary:
-            st.markdown(
-                f"**Filtros ativos ({len(active_chips)})**  "
-                f"{result_count:,} trechos encontrados"
-            )
-        if active_chips:
-            with actions:
-                st.button(
-                    "Limpar tudo",
-                    key="clear_active_filters",
-                    on_click=clear_all_filters,
-                    width="stretch",
-                )
-            with st.container(key="active-filter-chip-list"):
-                for start in range(0, len(active_chips), 4):
-                    chip_row = active_chips[start : start + 4]
-                    columns = st.columns(len(chip_row))
-                    for index, (column, (label, key, value)) in enumerate(zip(columns, chip_row)):
-                        with column:
-                            st.button(
-                                f"{label}: {value}  \u00d7",
-                                key=f"remove_active_{key}_{start + index}",
-                                help="Remover esta sele\u00e7\u00e3o",
-                                on_click=remove_active_filter,
-                                args=(key, value),
-                            )
-        else:
-            st.markdown(
-                '<span class="filter-chip-empty">Todos os registros da base</span>',
-                unsafe_allow_html=True,
-            )
-
-
 def kpis(df):
     total_snv_km = snv_extent_km(df)
     ativas = distinct_contracts(df, "Concessão ativa")
@@ -804,17 +715,6 @@ def clear_filter_keys(keys: list[str]) -> None:
     """Limpa escolhas dependentes quando um filtro anterior é alterado."""
     for key in keys:
         st.session_state.pop(key, None)
-
-
-def remove_active_filter(key: str, value) -> None:
-    """Remove uma seleção individual acionada na faixa de filtros ativos."""
-    if key == "f_search":
-        st.session_state[key] = ""
-        return
-    selected = st.session_state.get(key, [])
-    if not isinstance(selected, (list, tuple, set)):
-        selected = [selected]
-    st.session_state[key] = [item for item in selected if item != value]
 
 
 def prune_filter_selection(key: str, options: list) -> None:
@@ -1084,9 +984,6 @@ def main():
         width="stretch",
     )
 
-    render_filter_summary(
-        ufs, brs, fases, statuses, concessions, empresas, anos, search, len(filtered),
-    )
     if view == "Mapa":
         tab_mapa(filtered, basemap_key)
         kpis(filtered)

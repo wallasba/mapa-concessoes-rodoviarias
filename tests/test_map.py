@@ -19,7 +19,6 @@ from app import (
     map_needs_refresh,
     publish_filter_query,
     query_default,
-    render_filter_summary,
     serialize_csv_package,
     valid_map_rows,
 )
@@ -113,76 +112,14 @@ def test_map_refreshes_only_when_filter_or_basemap_signature_changes():
     assert map_needs_refresh(current, (app.MAP_RENDER_VERSION + 1, "Sem mapa-base (mais leve)", (0, 2)))
 
 
-def test_filter_summary_renders_removable_filter_buttons_and_result_count(monkeypatch):
-    rendered = {"markdown": [], "buttons": []}
-    state = {"f_uf": ["DF"], "f_status": ["Concessão ativa"], "f_search": "<script>"}
-    query_params = {"uf": '["DF"]', "busca": "<script>"}
-    fake_streamlit = SimpleNamespace(
-        session_state=state,
-        query_params=query_params,
-        container=lambda **_kwargs: nullcontext(),
-        columns=lambda spec, **_kwargs: [nullcontext() for _ in range(spec if isinstance(spec, int) else len(spec))],
-        markdown=lambda value, **_kwargs: rendered["markdown"].append(value),
-        button=lambda label, **kwargs: rendered["buttons"].append((label, kwargs)) or False,
-    )
-    monkeypatch.setattr(app, "st", fake_streamlit)
-
-    render_filter_summary(["DF"], [], [], ["Concessão ativa"], [], [], [], "<script>", 17)
-
-    labels = [label for label, _kwargs in rendered["buttons"]]
-    assert "UF: DF  ×" in labels
-    assert "Status: Concessão ativa  ×" in labels
-    assert "Busca: <script>  ×" in labels
-    assert "Filtros ativos (3)" in rendered["markdown"][0]
-    assert "17 trechos encontrados" in rendered["markdown"][0]
-    assert not any("<script>" in value for value in rendered["markdown"])
-    clear_button = next(
-        kwargs
-        for _label, kwargs in rendered["buttons"]
-        if kwargs.get("key") == "clear_active_filters"
-    )
-    assert clear_button.get("on_click") is app.clear_all_filters
-    assert all(
-        kwargs.get("on_click") is app.remove_active_filter
-        for label, kwargs in rendered["buttons"]
-        if label != "Limpar tudo"
-    )
-    clear_button["on_click"]()
-    assert state["f_uf"] == []
-    assert state["f_status"] == []
-    assert state["f_search"] == ""
-    assert query_params == {}
-
-
-def test_filter_summary_shows_neutral_empty_state(monkeypatch):
-    rendered = []
-    fake_streamlit = SimpleNamespace(
-        container=lambda **_kwargs: nullcontext(),
-        columns=lambda spec, **_kwargs: [nullcontext() for _ in range(spec if isinstance(spec, int) else len(spec))],
-        markdown=lambda value, **_kwargs: rendered.append(value),
-    )
-    monkeypatch.setattr(app, "st", fake_streamlit)
-
-    render_filter_summary([], [], [], [], [], [], [], "", 30)
-
-    assert any(
-        'class="filter-chip-empty">Todos os registros da base</span>' in value
-        for value in rendered
-    )
-
-
-def test_removing_active_filter_preserves_other_values_and_prunes_invalid_options(monkeypatch):
+def test_prune_filter_selection_keeps_only_available_values(monkeypatch):
     state = {"f_uf": ["DF", "GO"], "f_br": ["010", "020"]}
     monkeypatch.setattr(app, "st", SimpleNamespace(session_state=state))
 
-    app.remove_active_filter("f_uf", "DF")
     app.prune_filter_selection("f_br", ["020"])
-    app.remove_active_filter("f_search", "trecho")
 
-    assert state["f_uf"] == ["GO"]
+    assert state["f_uf"] == ["DF", "GO"]
     assert state["f_br"] == ["020"]
-    assert state["f_search"] == ""
-
 
 def test_export_metadata_contains_only_geometry_extent():
     metadata = export_metadata(sample_data())
