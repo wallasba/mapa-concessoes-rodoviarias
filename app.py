@@ -407,6 +407,67 @@ path:hover {{ stroke: #111827; stroke-width: 3; opacity: 1; }}
 </body></html>'''
 
 
+def serialize_interactive_map_package(map_html: str) -> bytes:
+    """Empacota o mapa e um inicializador HTTP local para tiles OSM."""
+    launcher_py = '''from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+import webbrowser
+
+MAP_FILE = "mapa_concessoes_com_mapa_base.html"
+MAP_CONTENT = Path(__file__).with_name(MAP_FILE).read_bytes()
+
+
+class MapHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path.split("?", 1)[0] not in ("/", f"/{MAP_FILE}"):
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(MAP_CONTENT)))
+        self.end_headers()
+        self.wfile.write(MAP_CONTENT)
+
+    def log_message(self, _format, *_args):
+        pass
+
+
+with HTTPServer(("127.0.0.1", 0), MapHandler) as server:
+    address, port = server.server_address
+    url = f"http://{address}:{port}/{MAP_FILE}"
+    print(f"Mapa aberto em {url}. Feche esta janela para encerrar o servidor.")
+    webbrowser.open(url)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+'''
+    launcher_bat = r'''@echo off
+setlocal
+cd /d "%~dp0"
+py -3 --version >nul 2>&1
+if not errorlevel 1 (
+    py -3 abrir_mapa.py
+    if errorlevel 1 pause
+    exit /b
+)
+python --version >nul 2>&1
+if not errorlevel 1 (
+    python abrir_mapa.py
+    if errorlevel 1 pause
+    exit /b
+)
+echo Python 3 nao foi encontrado. Instale Python 3 e tente novamente.
+pause
+'''
+    output = BytesIO()
+    with ZipFile(output, "w", compression=ZIP_DEFLATED) as archive:
+        archive.writestr("mapa_concessoes_com_mapa_base.html", map_html.encode("utf-8"))
+        archive.writestr("abrir_mapa.py", launcher_py.encode("utf-8"))
+        archive.writestr("abrir_mapa.bat", launcher_bat.encode("utf-8"))
+    return output.getvalue()
+
+
 def serialize_geojson_export(df: gpd.GeoDataFrame) -> bytes:
     """Serializa GeoJSON com metadados de referência e da seleção."""
     geojson_export = gpd.GeoDataFrame(
@@ -514,15 +575,17 @@ def tab_mapa(df, basemap_key: str):
     download_map, download_offline = st.columns(2)
     with download_map:
         st.download_button(
-            "⬇️ Baixar mapa interativo com mapa-base (HTML)",
-            map_html.encode("utf-8"),
-            file_name="mapa_concessoes_com_mapa_base.html",
-            mime="text/html",
-            help="Mantém o mapa-base selecionado. É necessário acesso à internet para carregar os tiles e recursos do mapa.",
+            "⬇️ Baixar pacote do mapa com OpenStreetMap (ZIP)",
+            serialize_interactive_map_package(
+                build_map_html(map_rows, "OpenStreetMap (raster)")
+            ),
+            file_name="mapa_concessoes_com_mapa_base.zip",
+            mime="application/zip",
+            help="Extraia o ZIP e execute abrir_mapa.bat. Requer Python 3 e acesso à internet para carregar o mapa-base.",
         )
     with download_offline:
         st.download_button(
-            "Baixar mapa vetorial offline (HTML)",
+            "Baixar mapa vetorial offline sem mapa-base (HTML)",
             build_portable_map_html(map_rows).encode("utf-8"),
             file_name="mapa_concessoes_offline.html",
             mime="text/html",

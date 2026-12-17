@@ -12,6 +12,7 @@ from app import (
     FASE_EXPLANATIONS,
     LEILAO_EXPLANATIONS,
     STATUS_EXPLANATIONS,
+    build_portable_map_html,
     build_map_html,
     default_status_selection,
     export_metadata,
@@ -20,6 +21,7 @@ from app import (
     publish_filter_query,
     query_default,
     serialize_csv_package,
+    serialize_interactive_map_package,
     valid_map_rows,
 )
 from test_data_loader import sample_data
@@ -46,6 +48,46 @@ def test_map_html_contains_leaflet_and_overlap_selector():
     assert 'class="reference-link"' in html
     assert 'link.addEventListener("click", clickEvent => clickEvent.stopPropagation())' in html
     assert '["http:", "https:"]' in html
+
+
+def test_map_download_with_basemap_includes_openstreetmap_tiles():
+    data = sample_data()
+    data["geometry_mapa"] = data.geometry
+
+    html = build_map_html(valid_map_rows(data), "OpenStreetMap (raster)")
+
+    assert '"https://tile.openstreetmap.org/{z}/{x}/{y}.png"' in html
+
+
+def test_offline_vector_map_does_not_request_external_raster_tiles():
+    data = sample_data()
+    data["geometry_mapa"] = data.geometry
+
+    html = build_portable_map_html(valid_map_rows(data))
+
+    assert "tile.openstreetmap.org" not in html
+    assert "sem raster ou recursos externos" in html
+
+
+def test_interactive_map_package_contains_local_http_launcher_and_osm_map():
+    data = sample_data()
+    data["geometry_mapa"] = data.geometry
+    html = build_map_html(valid_map_rows(data), "OpenStreetMap (raster)")
+
+    with ZipFile(BytesIO(serialize_interactive_map_package(html))) as archive:
+        assert set(archive.namelist()) == {
+            "mapa_concessoes_com_mapa_base.html",
+            "abrir_mapa.py",
+            "abrir_mapa.bat",
+        }
+        helper = archive.read("abrir_mapa.py").decode("utf-8")
+        launcher = archive.read("abrir_mapa.bat").decode("utf-8")
+        packaged_html = archive.read("mapa_concessoes_com_mapa_base.html").decode("utf-8")
+
+    assert 'HTTPServer(("127.0.0.1", 0)' in helper
+    assert "webbrowser.open(url)" in helper
+    assert "py -3 abrir_mapa.py" in launcher
+    assert '"https://tile.openstreetmap.org/{z}/{x}/{y}.png"' in packaged_html
 
 
 def test_map_html_uses_only_geojson_fields_for_new_schema_tooltip_and_popup():

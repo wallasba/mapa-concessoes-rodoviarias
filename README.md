@@ -42,7 +42,7 @@ Acesse `http://localhost:8501`.
 
 ## Dependências externas do mapa
 
-O raster OpenStreetMap necessita de acesso à internet, mas não exige chave de API. A opção **Sem mapa-base (mais leve)** elimina a requisição de tiles. O download **Mapa interativo com mapa-base (HTML)** preserva o mapa-base selecionado e requer internet para carregar tiles e recursos externos. O **Mapa vetorial offline (HTML)** é autocontido e não inclui mapa-base.
+O raster OpenStreetMap necessita de acesso à internet, mas não exige chave de API. A opção **Sem mapa-base (mais leve)** elimina a requisição de tiles no painel. O download **Mapa com OpenStreetMap (ZIP)** inclui o HTML e um inicializador local; extraia o ZIP e execute `abrir_mapa.bat` para abrir via HTTP local e permitir o carregamento dos tiles. É necessário ter Python 3 e acesso à internet. O **Mapa vetorial offline (HTML)** é autocontido e não inclui raster ou mapa-base.
 
 ## Dados
 
